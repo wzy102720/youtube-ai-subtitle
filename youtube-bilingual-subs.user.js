@@ -5,7 +5,7 @@
 // @name:zh-TW   YouTube 雙語字幕（GPT / DeepSeek / Google）
 // @name:en      YouTube Bilingual Subtitles (GPT / DeepSeek / Google)
 // @namespace    https://github.com/wzy102720/youtube-ai-subtitle
-// @version      0.12.5
+// @version      0.12.6
 // @updateURL    https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @downloadURL  https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @description  拦截 YouTube 字幕并翻译到目标语言，按时间轴叠加双语字幕，支持 DeepSeek、GPT（OpenAI）和 Google 翻译
@@ -219,7 +219,7 @@
   function readStyle(raw) {
     let saved;
     try { saved = JSON.parse(raw); } catch {}
-    const value = {progress: saved?.progress !== false,
+    const value = {autoScale: saved?.autoScale !== false, progress: saved?.progress !== false,
       convertChinese: saved?.convertChinese === true};
     for (const [key, [min, max, fallback]] of Object.entries(ranges)) {
       const n = saved?.[key];
@@ -230,10 +230,14 @@
   let appearance = readStyle(GM_getValue(STYLE_KEY, ''));
   let openStyle = () => {};
   const labels = LOCALE === 'zh' ? {
+    autoScale: '随播放器缩放', limits: {target: '译文上限', source: '原文上限'},
+    current: (t, s) => '当前字号　译文 ' + t + ' px · 原文 ' + s + ' px',
     title: '字幕样式', close: '关闭', target: '译文字号', source: '原文字号', bottom: '底部距离',
     shade: '背景深度', progress: '显示翻译进度', reset: '恢复默认',
     convertChinese: '简繁互译', more: '更多选项', sample: ['你好，世界。', 'Hello, world.'],
   } : {
+    autoScale: 'Scale with player', limits: {target: 'Trans. max', source: 'Orig. max'},
+    current: (t, s) => 'Now　Translation ' + t + ' px · Original ' + s + ' px',
     title: 'Subtitle style', close: 'Close', target: 'Translation', source: 'Original', bottom: 'Position',
     shade: 'Background', progress: 'Show progress', reset: 'Reset',
     convertChinese: 'Convert Chinese variants', more: 'More options', sample: ['Hello, world.', 'Bonjour, le monde.'],
@@ -504,14 +508,48 @@
     showNotice(paused ? T.dbg_paused(done, total) : T.dbg_progress(done, total),
       paused ? 'paused' : done ? 'busy' : 'starting', total ? done / total : 0);
   }
-  function styleCaptions(el, preview = false) {
-    if (!el) return;
-    const scale = preview ? 0.78 : 1;
-    el.style.setProperty('--tgt-size', appearance.target * scale + 'px');
-    el.style.setProperty('--src-size', appearance.source * scale + 'px');
-    el.style.setProperty('--shade', String(appearance.shade / 100));
-    if (!preview) el.style.bottom = appearance.bottom + '%';
+  // 保存的是全屏字号。只从当前画面尺寸计算，不把缩小后的数值写回偏好。
+  let sizeObserver, panelPreview, sizeReadout;
+  function captionScale() {
+    const host = controlHost;
+    if (!appearance.autoScale || !host) return 1;
+    const full = document.fullscreenElement || document.webkitFullscreenElement;
+    if (host.classList.contains('ytp-fullscreen') ||
+        (full && (full === host || host.contains(full) || full.contains(host)))) return 1;
+
+    const w = host.clientWidth || host.offsetWidth;
+    const h = host.clientHeight || host.offsetHeight;
+    if (!w || !h) return 1;
+    const sw = window.screen?.width || 1280;
+    const sh = window.screen?.height || 720;
+    // 比较视频在两种容器里等比放大后的宽度，去掉影院模式两侧或上下的黑边。
+    const aspect = videoEl?.videoWidth && videoEl.videoHeight
+      ? videoEl.videoWidth / videoEl.videoHeight : 16 / 9;
+    const ratio = Math.min(w, h * aspect) / Math.min(sw, sh * aspect);
+    // 缩小幅度比画面稍缓，避免大屏幕上的普通窗口过早降到最小字号。
+    return Math.sqrt(Math.min(1, ratio));
   }
+  function refreshCaptionStyle() {
+    if (!overlay && !panelPreview) return;
+    const scale = captionScale();
+    const fit = (size, floor) => Math.min(size, Math.max(floor, Math.round(size * scale)));
+    const target = fit(appearance.target, 14), source = fit(appearance.source, 11);
+    for (const el of [overlay, panelPreview]) {
+      if (!el) continue;
+      const factor = el === panelPreview ? 0.78 : 1;
+      el.style.setProperty('--tgt-size', target * factor + 'px');
+      el.style.setProperty('--src-size', source * factor + 'px');
+      el.style.setProperty('--shade', String(appearance.shade / 100));
+    }
+    if (overlay) overlay.style.bottom = appearance.bottom + '%';
+    if (sizeReadout) sizeReadout.textContent = labels.current(target, source);
+  }
+  window.addEventListener('resize', refreshCaptionStyle);
+  document.addEventListener('fullscreenchange', refreshCaptionStyle);
+  document.addEventListener('webkitfullscreenchange', refreshCaptionStyle);
+  document.addEventListener('loadedmetadata', event => {
+    if (event.target === videoEl) refreshCaptionStyle();
+  }, true);
   function node(parent, tag, className, text) {
     const el = document.createElement(tag);
     if (className) el.className = className;
@@ -539,11 +577,13 @@
   }
   function closePanel() {
     panel?.remove();
-    panel = null;
+    panel = panelPreview = sizeReadout = null;
     styleButton?.setAttribute('aria-expanded', 'false');
     wakeControls();
   }
   function removeControls() {
+    sizeObserver?.disconnect();
+    sizeObserver = null;
     closePanel();
     clearTimeout(idleTimer);
     controlHost?.removeEventListener('pointermove', wakeControls);
@@ -558,6 +598,8 @@
     el.addEventListener('keydown', event => {
       // Aa 获得焦点时，保留 YouTube 的播放、字幕和全屏快捷键。
       if (el === styleButton && event.key !== 'Enter' && event.key !== ' ') return;
+      // 面板打开时也能切换全屏和影院模式，直接对照预览与实际字号。
+      if (!event.altKey && !event.ctrlKey && !event.metaKey && /^[ft]$/i.test(event.key)) return;
       event.stopPropagation();
       if (event.key === 'Escape' || styleShortcut(event)) {
         event.preventDefault();
@@ -570,6 +612,10 @@
     if (!host || (controlHost === host && styleButton?.parentElement === host)) return;
     removeControls();
     controlHost = host;
+    if (typeof ResizeObserver === 'function') {
+      sizeObserver = new ResizeObserver(refreshCaptionStyle);
+      sizeObserver.observe(host);
+    }
     styleButton = action(host, 'ytdsk-style-button', labels.title, 'Aa', () => panel ? closePanel() : openStyle());
     styleButton.id = 'ytdsk-toggle';
     styleButton.setAttribute('aria-expanded', 'false');
@@ -609,14 +655,33 @@
     const model = engines[getEngine()].model;
     node(header, 'span', 'ytdsk-model', model.replace(/^gpt-([\d.]+)-astra$/, 'GPT-$1 Astra'));
     const dismiss = action(header, 'ytdsk-close', labels.close, '×', closePanel);
-    const preview = node(panel, 'div', 'ytdsk-preview');
-    node(preview, 'div', 'ytdsk-translation', labels.sample[0]);
-    node(preview, 'div', 'ytdsk-original', labels.sample[1]);
-    styleCaptions(preview, true);
+    panelPreview = node(panel, 'div', 'ytdsk-preview');
+    node(panelPreview, 'div', 'ytdsk-translation', labels.sample[0]);
+    node(panelPreview, 'div', 'ytdsk-original', labels.sample[1]);
+    const scaling = node(panel, 'label', 'ytdsk-row ytdsk-scaling');
+    const description = node(scaling, 'span');
+    node(description, 'span', '', labels.autoScale);
+    sizeReadout = node(description, 'span', 'ytdsk-size-readout');
+    sizeReadout.id = 'ytdsk-size-readout';
+    const auto = node(scaling, 'input');
+    auto.type = 'checkbox';
+    auto.id = 'ytdsk-autoScale';
+    auto.setAttribute('role', 'switch');
+    auto.setAttribute('aria-label', labels.autoScale);
+    auto.setAttribute('aria-describedby', sizeReadout.id);
+    auto.checked = appearance.autoScale;
+    const rangeLabels = [];
+    auto.addEventListener('change', () => {
+      appearance.autoScale = auto.checked;
+      for (const update of rangeLabels) update();
+      refreshCaptionStyle();
+      persistStyle();
+    });
+    refreshCaptionStyle();
 
     for (const [key, [min, max]] of Object.entries(ranges)) {
       const row = node(panel, 'label', 'ytdsk-row ytdsk-range');
-      node(row, 'span', '', labels[key]);
+      const name = node(row, 'span');
       const input = node(row, 'input');
       input.type = 'range';
       input.id = 'ytdsk-' + key;
@@ -624,7 +689,12 @@
       input.max = max;
       input.step = '1';
       input.value = appearance[key];
-      input.setAttribute('aria-label', labels[key]);
+      const labelRange = () => {
+        name.textContent = (appearance.autoScale && labels.limits[key]) || labels[key];
+        input.setAttribute('aria-label', name.textContent);
+      };
+      labelRange();
+      rangeLabels.push(labelRange);
       const out = node(row, 'output');
       const render = () => {
         out.textContent = appearance[key] + (key === 'target' || key === 'source' ? ' px' : '%');
@@ -632,8 +702,7 @@
       };
       input.addEventListener('input', () => {
         appearance[key] = Number(input.value);
-        styleCaptions(overlay);
-        styleCaptions(preview, true);
+        refreshCaptionStyle();
         render();
       });
       input.addEventListener('change', persistStyle);
@@ -652,8 +721,6 @@
       input.addEventListener('change', () => {
         appearance[key] = input.checked;
         persistStyle();
-        styleCaptions(overlay);
-        styleCaptions(preview, true);
         if (key === 'progress') {
           if (!input.checked) clearNotice();
           else if (activeTask?.status === 'translating') {
@@ -669,7 +736,7 @@
       const wasConverting = appearance.convertChinese;
       appearance = readStyle('');
       persistStyle();
-      styleCaptions(overlay);
+      refreshCaptionStyle();
       if (wasConverting && isChinese(capturedTranscripts.get(videoId())?.srcLang)) refreshCurrentVideo();
       else openStyle();
     });
@@ -1210,6 +1277,13 @@
       }
       #ytdsk-panel .ytdsk-preview > div { white-space:nowrap; line-height:1.1; padding:.08em .35em .12em }
       #ytdsk-panel label { cursor:pointer; margin:0; color:#f1f4fa }
+      #ytdsk-panel .ytdsk-scaling {
+        padding:0 0 10px; margin-bottom:6px; border-bottom:1px solid #ffffff1e;
+      }
+      #ytdsk-panel .ytdsk-size-readout {
+        display:block; color:#b9d9d8; margin-top:3px; font-size:11px;
+        font-variant-numeric:tabular-nums; white-space:normal;
+      }
       #ytdsk-panel .ytdsk-range { display:grid; grid-template-columns:5.4em 1fr 46px }
       #ytdsk-panel output { font:500 12px/1.2 system-ui; font-variant-numeric:tabular-nums; color:#b9d9d8; text-align:right }
       #ytdsk-panel input { margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; border:0; box-shadow:none }
@@ -1270,7 +1344,7 @@
     overlay?.remove();
     overlay = document.createElement('div');
     overlay.id = 'ytdsk-overlay';
-    styleCaptions(overlay);
+    refreshCaptionStyle();
     const _tgt = document.createElement('div'); _tgt.id = 'ytdsk-tgt';
     const _src = document.createElement('div'); _src.id = 'ytdsk-src';
     overlay.appendChild(_tgt);
@@ -1540,6 +1614,7 @@
     confirmForeground();
     const id = videoId();
     const ccNow = ccEnabled();
+    if (!sizeObserver && controlHost && appearance.autoScale) refreshCaptionStyle();
     if (id !== lastVid || ccNow !== ccLast) {
       lastVid = id;
       ccLast = ccNow;
@@ -1553,9 +1628,12 @@
       void processVideo(id, null, true);
     } else if (id && videoEl) {
       const currentVideo = findMainVideo();
-      if (currentVideo && (currentVideo !== videoEl || !overlay?.parentElement)) {
+      const changedHost = currentVideo?.closest('.html5-video-player');
+      if (currentVideo && (currentVideo !== videoEl || !overlay?.parentElement ||
+          (changedHost && changedHost !== nativeCaptionHost))) {
         videoEl = currentVideo;
         ensureOverlay();
+        refreshCaptionStyle();
         if (cues.length) startTick();
       }
     }

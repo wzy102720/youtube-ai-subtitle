@@ -634,3 +634,145 @@ test('GPT-6.3 Astra 不会复用旧模型的译文', async () => {
   assert.equal(current.targetText(), '新版。');
   assert.equal(current.caches().length, 2);
 });
+
+function attachSizing(h, width = 1920, height = 1080) {
+  const observers = new Map();
+  h.context.screen = {width, height};
+  h.context.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(host) { observers.set(this, host); }
+    disconnect() { observers.delete(this); }
+  };
+  const resize = (w, hgt, host = h.player) => {
+    host.offsetWidth = w;
+    host.offsetHeight = hgt;
+    observers.forEach((target, observer) => {
+      if (target === host) observer.callback([{target}]);
+    });
+  };
+  const sizes = () => {
+    const style = h.ids.get('ytdsk-overlay').style;
+    return [style['--tgt-size'], style['--src-size']];
+  };
+  return {observers, resize, sizes};
+}
+
+test('字幕随画面缩放，影院黑边不影响字号，窗口和全屏切换不改变偏好或翻译任务', async () => {
+  const saved = JSON.stringify({target: 36, source: 24, bottom: 8, shade: 47});
+  const h = createHarness({storage: [[styleKey, saved]]});
+  const {observers, resize, sizes} = attachSizing(h);
+  await h.capture();
+  const requests = h.requests.length, writes = h.writes.length;
+  assert.deepEqual(sizes(), ['29px', '20px']);
+  assert.equal(observers.size, 1);
+  h.ids.get('ytdsk-toggle').dispatch('click');
+  assert.equal(h.ids.get('ytdsk-autoScale').checked, true);
+  const readout = h.ids.get('ytdsk-size-readout');
+  assert.match(readout.textContent, /译文 29 px · 原文 20 px/);
+  assert.equal(h.ids.get('ytdsk-target').value, 36);
+  for (const key of ['f', 't']) {
+    h.ids.get('ytdsk-panel').dispatch('keydown', {key, stopPropagation: () => assert.fail('应允许切换播放器模式')});
+  }
+  const preview = h.ids.get('ytdsk-panel').children.find(el => el.className === 'ytdsk-preview');
+  for (let i = 0; i < 4; i++) {
+    resize(1600, 810);
+    assert.deepEqual(sizes(), ['31px', '21px']);
+    assert.match(readout.textContent, /译文 31 px · 原文 21 px/);
+    assert.equal(preview.style['--src-size'], 21 * 0.78 + 'px');
+    resize(960, 540);
+    assert.deepEqual(sizes(), ['25px', '17px']);
+    h.context.document.fullscreenElement = h.player;
+    await h.lifecycle('fullscreenchange');
+    assert.deepEqual(sizes(), ['36px', '24px']);
+    h.context.document.fullscreenElement = null;
+    await h.lifecycle('fullscreenchange');
+    assert.deepEqual(sizes(), ['25px', '17px']);
+  }
+  h.context.document.webkitFullscreenElement = h.video;
+  await h.lifecycle('webkitfullscreenchange');
+  assert.deepEqual(sizes(), ['36px', '24px']);
+  h.context.document.webkitFullscreenElement = null;
+  await h.lifecycle('webkitfullscreenchange');
+  assert.deepEqual(sizes(), ['25px', '17px']);
+  resize(240, 135);
+  assert.deepEqual(sizes(), ['14px', '11px']);
+  resize(2560, 1440);
+  assert.deepEqual(sizes(), ['36px', '24px']);
+  assert.equal(h.ids.get('ytdsk-overlay').style.bottom, '8%');
+  assert.equal(h.ids.get('ytdsk-overlay').style['--shade'], '0.47');
+  assert.equal(h.storage.get(styleKey), saved);
+  assert.equal(h.requests.length, requests);
+  assert.equal(h.writes.length, writes);
+  assert.equal(h.targetText(), '谷歌译文。');
+  await h.navigate(null);
+  assert.equal(observers.size, 0);
+  assertNative(h);
+});
+
+test('开关可在随播放器缩放与固定字号之间切换，拖动后保存全屏上限，重载后仍生效', async () => {
+  const h = createHarness();
+  const {resize, sizes} = attachSizing(h);
+  resize(960, 540);
+  await h.capture();
+  h.ids.get('ytdsk-toggle').dispatch('click');
+  const auto = h.ids.get('ytdsk-autoScale');
+  const target = h.ids.get('ytdsk-target');
+  const source = h.ids.get('ytdsk-source');
+  assert.equal(target.getAttribute('aria-label'), '译文上限');
+  for (const [input, n] of [[target, 40], [source, 28]]) {
+    input.value = String(n);
+    input.dispatch('input');
+    input.dispatch('change');
+  }
+  assert.deepEqual(sizes(), ['28px', '20px']);
+  assert.equal(JSON.parse(h.storage.get(styleKey)).target, 40);
+  auto.checked = false;
+  auto.dispatch('change');
+  assert.deepEqual(sizes(), ['40px', '28px']);
+  assert.equal(target.getAttribute('aria-label'), '译文字号');
+  resize(500, 300);
+  assert.deepEqual(sizes(), ['40px', '28px']);
+  const next = createHarness({storage: h.storage});
+  const nextSizing = attachSizing(next);
+  await next.capture();
+  assert.equal(next.requests.length, 0);
+  assert.deepEqual(nextSizing.sizes(), ['40px', '28px']);
+  next.ids.get('ytdsk-toggle').dispatch('click');
+  const restored = next.ids.get('ytdsk-autoScale');
+  assert.equal(restored.checked, false);
+  restored.checked = true;
+  restored.dispatch('change');
+  assert.deepEqual(nextSizing.sizes(), ['33px', '23px']);
+  assert.equal(next.requests.length, 0);
+  assert.equal(JSON.parse(next.storage.get(styleKey)).source, 28);
+});
+
+test('无 ResizeObserver 时可响应窗口变化，纵向视频按实际比例计算，最小值不覆盖手动上限', async () => {
+  const h = createHarness({storage: [[styleKey, JSON.stringify({target: 30, source: 20})]]});
+  h.context.screen = {width: 1920, height: 1080};
+  await h.capture();
+  h.player.offsetWidth = 540;
+  h.player.offsetHeight = 960;
+  h.video.videoWidth = 1080;
+  h.video.videoHeight = 1920;
+  await h.lifecycle('loadedmetadata', {target: h.video});
+  const style = h.ids.get('ytdsk-overlay').style;
+  assert.equal(style['--tgt-size'], '28px');
+  assert.equal(style['--src-size'], '19px');
+  h.player.offsetHeight = 540;
+  await h.lifecycle('resize');
+  assert.equal(style['--tgt-size'], '21px');
+  assert.equal(style['--src-size'], '14px');
+  h.player.offsetHeight = 270;
+  await h.lifecycle('yt-navigate-finish');
+  assert.equal(style['--tgt-size'], '15px');
+  assert.equal(style['--src-size'], '11px');
+  h.player.classList.add('ytp-fullscreen');
+  await h.lifecycle('resize');
+  assert.equal(style['--tgt-size'], '30px');
+  const tiny = createHarness({storage: [[styleKey, JSON.stringify({target: 12, source: 10})]]});
+  const sizing = attachSizing(tiny);
+  sizing.resize(250, 150);
+  await tiny.capture();
+  assert.deepEqual(sizing.sizes(), ['12px', '10px']);
+});

@@ -246,7 +246,7 @@ function createHarness(options = {}) {
       await flush();
     },
     async lifecycle(name, event = {}) {
-      if (['pagehide', 'pageshow', 'focus'].includes(name)) windowListeners.get(name)?.forEach(callback => callback(event));
+      if (['pagehide', 'pageshow', 'focus', 'resize'].includes(name)) windowListeners.get(name)?.forEach(callback => callback(event));
       else document.dispatch(name, event);
       await flush();
     },
