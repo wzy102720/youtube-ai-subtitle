@@ -115,7 +115,7 @@ function createHarness(options = {}) {
     }
     removeEventListener(name, fn) { this.handlers.get(name)?.delete(fn); }
     dispatch(name, event = {}) {
-      this.handlers.get(name)?.forEach(fn => fn({target: this, isTrusted: true,
+      this.handlers.get(name)?.forEach(fn => fn({type: name, target: this, isTrusted: true,
         stopPropagation() {}, preventDefault() {}, ...event}));
     }
     focus() { document.activeElement = this; }

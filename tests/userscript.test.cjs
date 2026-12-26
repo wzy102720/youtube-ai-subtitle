@@ -492,6 +492,114 @@ function assertNative(h) {
 }
 
 const styleKey = 'yt_bilingual_style_v1';
+
+function setupAa(h) {
+  const button = h.ids.get('ytdsk-toggle');
+  // 播放器不在页面原点，按下点也不在按钮中心。去除按钮和边距后可移动 1000 × 500。
+  h.player.getBoundingClientRect = () => ({left: 115, top: 71, width: 1053, height: 545});
+  button.offsetWidth = 41;
+  button.offsetHeight = 33;
+  button.getBoundingClientRect = () => ({left: 1113, top: 85});
+  const captures = [];
+  button.setPointerCapture = id => captures.push(id);
+  const send = (type, clientX, clientY, extra = {}) => button.dispatch(type,
+    {pointerId: 1, isPrimary: true, button: 0, clientX, clientY, ...extra});
+  const position = el => el.classList.contains('ytdsk-placed')
+    ? [Number(el.style['--aa-x']), Number(el.style['--aa-y'])] : null;
+  return {button, send, captures, position};
+}
+
+test('Aa 拖动保留按下点，松手只保存一次，换视频、全屏和重载后保持比例，可单独归位', async () => {
+  const h = createHarness({storage: [[styleKey, JSON.stringify({target: 31, shade: 66})]]});
+  await h.capture();
+  const {button, send, position, captures} = setupAa(h);
+  assert.equal(position(button), null);
+  const writes = () => h.writes.filter(w => w.key === styleKey).length;
+  send('pointerdown', 1122, 91);
+  assert.deepEqual(captures, [1]);
+  send('pointermove', 330, 333);
+  assert.deepEqual(position(button), [0.2, 0.5]);
+  send('pointermove', 380, 383);
+  assert.equal(writes(), 0);
+  send('pointerup', 380, 383);
+  send('lostpointercapture');
+  button.dispatch('click', {detail: 1});
+  assert.equal(h.ids.has('ytdsk-panel'), false);
+  assert.equal(writes(), 1);
+  assert.deepEqual(JSON.parse(h.storage.get(styleKey)).button, {x: 0.25, y: 0.6});
+  h.player.offsetWidth = 360;
+  await h.lifecycle('resize');
+  h.context.document.webkitFullscreenElement = h.player;
+  await h.lifecycle('webkitfullscreenchange');
+  assert.deepEqual(position(button), [0.25, 0.6]);
+  assert.equal(writes(), 1);
+  assert.equal(h.requests.length, 1);
+  await h.navigate('B');
+  await h.capture('B');
+  assert.deepEqual(position(h.ids.get('ytdsk-toggle')), [0.25, 0.6]);
+  const next = createHarness({storage: h.storage});
+  await next.capture();
+  const restored = next.ids.get('ytdsk-toggle');
+  assert.deepEqual(position(restored), [0.25, 0.6]);
+  restored.dispatch('click');
+  assert.deepEqual(position(next.ids.get('ytdsk-panel')), [0.25, 0.6]);
+  next.ids.get('ytdsk-restore-button').dispatch('click');
+  assert.equal(position(restored), null);
+  assert.equal(next.ids.has('ytdsk-panel'), false);
+  const prefs = JSON.parse(next.storage.get(styleKey));
+  assert.equal(prefs.button, undefined);
+  assert.equal(prefs.target, 31);
+  assert.equal(prefs.shade, 66);
+  assert.equal(next.requests.length, 0);
+});
+
+test('Aa 边缘限制、触控取消、次要指针和轻微抖动不干扰单击或键盘', async () => {
+  const h = createHarness({storage: [[styleKey, JSON.stringify({button: {x: 4, y: 'bad'}})]]});
+  await h.capture();
+  const {button, send, position, captures} = setupAa(h);
+  assert.equal(position(button), null);
+  send('pointerdown', 1122, 91, {button: 2});
+  send('pointerdown', 1122, 91, {isPrimary: false});
+  assert.deepEqual(captures, []);
+  for (const cancel of ['lostpointercapture', 'pointercancel']) {
+    send('pointerdown', 1122, 91, {pointerType: 'touch'});
+    send('pointermove', -100, 900, {pointerType: 'touch'});
+    assert.deepEqual(position(button), [0, 1]);
+    send('pointermove', 2400, -10, {pointerId: 2});
+    assert.deepEqual(position(button), [0, 1]);
+    send(cancel);
+    assert.equal(position(button), null);
+    assert.equal(button.classList.contains('ytdsk-dragging'), false);
+  }
+  send('pointerdown', 1122, 91);
+  send('pointermove', 1124, 92);
+  send('pointerup', 1125, 93);
+  button.dispatch('click', {detail: 1});
+  assert.ok(h.ids.has('ytdsk-panel'));
+  h.ids.get('ytdsk-panel').dispatch('keydown', {key: 'Escape'});
+  assert.equal(h.writes.some(w => w.key === styleKey), false);
+  send('pointerdown', 1122, 91);
+  send('pointerup', 2400, -10);
+  assert.deepEqual(position(button), [1, 0]);
+  button.dispatch('click', {detail: 0});
+  assert.ok(h.ids.has('ytdsk-panel'));
+  h.ids.get('ytdsk-panel').children.at(-1).children[0].dispatch('click');
+  assert.equal(position(button), null);
+  assert.equal(h.ids.has('ytdsk-restore-button'), false);
+});
+
+test('切换视频中断拖动，卸载的 Aa 松手不会改变新播放器的位置', async () => {
+  const h = createHarness();
+  await h.capture();
+  const {send, position} = setupAa(h);
+  send('pointerdown', 1122, 91);
+  send('pointermove', 330, 333);
+  await h.navigate('B');
+  await h.capture('B');
+  send('pointerup', 380, 383);
+  assert.equal(position(h.ids.get('ytdsk-toggle')), null);
+  assert.equal(h.storage.has(styleKey), false);
+});
 test('没有视频、等待超时、字幕为空和页面跳转都不显示提示', async () => {
   const missing = createHarness({noVideo: true});
   await missing.clock.advance(21000);

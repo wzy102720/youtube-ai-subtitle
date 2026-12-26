@@ -5,7 +5,7 @@
 // @name:zh-TW   YouTube 雙語字幕（GPT / DeepSeek / Google）
 // @name:en      YouTube Bilingual Subtitles (GPT / DeepSeek / Google)
 // @namespace    https://github.com/wzy102720/youtube-ai-subtitle
-// @version      0.12.7
+// @version      0.12.8
 // @updateURL    https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @downloadURL  https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @description  拦截 YouTube 字幕并翻译到目标语言，按时间轴叠加双语字幕，支持 DeepSeek、GPT（OpenAI）和 Google 翻译
@@ -225,17 +225,21 @@
       const n = saved?.[key];
       value[key] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
     }
+    const {x, y} = saved?.button || {};
+    if ([x, y].every(n => Number.isFinite(n) && n >= 0 && n <= 1)) value.button = {x, y};
     return value;
   }
   let appearance = readStyle(GM_getValue(STYLE_KEY, ''));
   let openStyle = () => {};
   const labels = LOCALE === 'zh' ? {
+    drag: '字幕样式 · 单击打开，拖动移位', button: 'Aa 按钮', restore: '移回右上角',
     autoScale: '随播放器缩放', limits: {target: '译文上限', source: '原文上限'},
     current: (t, s) => '当前字号　译文 ' + t + ' px · 原文 ' + s + ' px',
     title: '字幕样式', close: '关闭', target: '译文字号', source: '原文字号', bottom: '底部距离',
     shade: '背景深度', progress: '显示翻译进度', reset: '恢复默认',
     convertChinese: '简繁互译', more: '更多选项', sample: ['你好，世界。', 'Hello, world.'],
   } : {
+    drag: 'Subtitle style · Click to open, drag to move', button: 'Aa button', restore: 'Move to top right',
     autoScale: 'Scale with player', limits: {target: 'Trans. max', source: 'Orig. max'},
     current: (t, s) => 'Now　Translation ' + t + ' px · Original ' + s + ' px',
     title: 'Subtitle style', close: 'Close', target: 'Translation', source: 'Original', bottom: 'Position',
@@ -608,6 +612,74 @@
       }
     });
   }
+  // 存可移动范围内的比例。按钮和面板各自按实际大小定位，切换全屏无需重写偏好。
+  const buttonInset = 6;
+  function positionControl(el, position) {
+    el.classList.toggle('ytdsk-placed', !!position);
+    if (!position) return;
+    el.style.setProperty('--aa-x', String(position.x));
+    el.style.setProperty('--aa-y', String(position.y));
+  }
+  function createStyleButton(host) {
+    let drag, suppressClick = false;
+    const button = action(host, 'ytdsk-style-button', labels.title, 'Aa', event => {
+      // 松手产生的 click 不能打开面板。键盘和辅助功能仍可激活按钮。
+      if (suppressClick && event.detail !== 0) return;
+      panel ? closePanel() : openStyle();
+    });
+    button.id = 'ytdsk-toggle';
+    button.title = labels.drag;
+    button.setAttribute('aria-expanded', 'false');
+    button.setAttribute('aria-haspopup', 'dialog');
+    button.setAttribute('translate', 'no');
+    shield(button);
+    positionControl(button, appearance.button);
+
+    button.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || !event.isPrimary || drag) return;
+      suppressClick = false;
+      try { button.setPointerCapture(event.pointerId); } catch { return; }
+      const rect = button.getBoundingClientRect();
+      drag = {id: event.pointerId, x: event.clientX, y: event.clientY,
+        dx: event.clientX - rect.left, dy: event.clientY - rect.top};
+      button.classList.add('ytdsk-dragging');
+    });
+    function move(event) {
+      if (!drag || event.pointerId !== drag.id || styleButton !== button) return;
+      event.stopPropagation();
+      const {clientX: x, clientY: y} = event;
+      if (!drag.position && Math.hypot(x - drag.x, y - drag.y) < 5) return;
+      const rect = host.getBoundingClientRect();
+      const ratio = (offset, span) => Math.max(0, Math.min(1,
+        (offset - buttonInset) / Math.max(1, span - 2 * buttonInset)));
+      drag.position = {
+        x: ratio(x - drag.dx - rect.left, rect.width - button.offsetWidth),
+        y: ratio(y - drag.dy - rect.top, rect.height - button.offsetHeight),
+      };
+      positionControl(button, drag.position);
+    }
+    function finish(event) {
+      if (!drag || event.pointerId !== drag.id) return;
+      event.stopPropagation();
+      if (event.type === 'pointerup') move(event);
+      const {position} = drag;
+      drag = null;
+      button.classList.remove('ytdsk-dragging');
+      if (styleButton !== button) return;
+      suppressClick = !!position;
+      if (position && event.type === 'pointerup') {
+        appearance.button = position;
+        persistStyle();
+      } else {
+        positionControl(button, appearance.button);
+      }
+      wakeControls();
+    }
+    button.addEventListener('pointermove', move);
+    for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) button.addEventListener(type, finish);
+    for (const type of ['mouseup', 'touchmove', 'touchend']) button.addEventListener(type, e => e.stopPropagation());
+    return button;
+  }
   function mountControls(host) {
     if (!host || (controlHost === host && styleButton?.parentElement === host)) return;
     removeControls();
@@ -616,11 +688,7 @@
       sizeObserver = new ResizeObserver(refreshCaptionStyle);
       sizeObserver.observe(host);
     }
-    styleButton = action(host, 'ytdsk-style-button', labels.title, 'Aa', () => panel ? closePanel() : openStyle());
-    styleButton.id = 'ytdsk-toggle';
-    styleButton.setAttribute('aria-expanded', 'false');
-    styleButton.setAttribute('aria-haspopup', 'dialog');
-    shield(styleButton);
+    styleButton = createStyleButton(host);
     host.addEventListener('pointermove', wakeControls, {passive: true});
     host.addEventListener('pointerdown', wakeControls, {passive: true});
     wakeControls();
@@ -683,6 +751,7 @@
     panel.id = 'ytdsk-panel';
     panel.setAttribute('role', 'dialog');
     panel.setAttribute('aria-label', labels.title);
+    positionControl(panel, appearance.button);
     styleButton.setAttribute('aria-expanded', 'true');
     shield(panel);
     const header = node(panel, 'div', 'ytdsk-row ytdsk-heading');
@@ -766,10 +835,22 @@
         if (key === 'convertChinese' && isChinese(capturedTranscripts.get(videoId())?.srcLang)) refreshCurrentVideo();
       });
     }
+    if (appearance.button) {
+      const row = node(toggles, 'div', 'ytdsk-row');
+      node(row, 'span', '', labels.button);
+      action(row, '', labels.restore, labels.restore, () => {
+        delete appearance.button;
+        positionControl(styleButton);
+        persistStyle();
+        closePanel();
+        styleButton.focus({preventScroll: true});
+      }).id = 'ytdsk-restore-button';
+    }
     const footer = node(panel, 'div', 'ytdsk-row ytdsk-footer');
     action(footer, 'ytdsk-reset', labels.reset, labels.reset, () => {
       const wasConverting = appearance.convertChinese;
       appearance = readStyle('');
+      positionControl(styleButton);
       persistStyle();
       refreshCaptionStyle();
       if (wasConverting && isChinese(capturedTranscripts.get(videoId())?.srcLang)) refreshCurrentVideo();
@@ -1357,17 +1438,27 @@
       @keyframes ytdsk-away { to { opacity:0; transform:translateY(-3px) } }
       button.ytdsk-style-button {
         right:14px; height:33px; width:41px; border-radius:11px; padding:0; text-align:center;
-        font-size:15px; font-weight:650; cursor:pointer; opacity:0; pointer-events:none;
+        font-size:15px; font-weight:650; cursor:grab; opacity:0; pointer-events:none;
+        touch-action:none; -webkit-user-select:none; user-select:none; -webkit-touch-callout:none;
+        --aa-inset:${buttonInset}px; z-index:67;
         transition:opacity .18s, background .18s;
       }
-      button.ytdsk-style-button:is(.ytdsk-awake,:focus-visible,:hover) { opacity:1; pointer-events:auto }
+      button.ytdsk-style-button:is(.ytdsk-awake,.ytdsk-dragging,:focus-visible,:hover) { opacity:1; pointer-events:auto }
       button.ytdsk-style-button:hover { background:#283c3b; color:var(--mint) }
+      button.ytdsk-style-button.ytdsk-dragging { cursor:grabbing; border-color:var(--mint); background:#18312d }
       button.ytdsk-style-button[aria-expanded="true"] { visibility:hidden }
       #ytdsk-panel {
+        --aa-inset:12px;
         top:12px; right:12px; width:min(318px,calc(100% - 24px)); max-height:calc(100% - 24px);
         overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:13px 17px;
         border-radius:18px; z-index:90; background:rgba(22,26,33,.96);
         box-shadow:0 12px 38px #0005; color-scheme:dark; animation:ytdsk-enter .16s ease-out;
+      }
+      button.ytdsk-style-button.ytdsk-placed, #ytdsk-panel.ytdsk-placed {
+        right:auto;
+        left:calc(var(--aa-inset) + (100% - 2 * var(--aa-inset)) * var(--aa-x));
+        top:calc(var(--aa-inset) + (100% - 2 * var(--aa-inset)) * var(--aa-y));
+        translate:calc(-100% * var(--aa-x)) calc(-100% * var(--aa-y));
       }
       #ytdsk-panel * { box-sizing:border-box }
       #ytdsk-panel .ytdsk-row { display:flex; gap:12px; align-items:center; justify-content:space-between; min-height:34px }
