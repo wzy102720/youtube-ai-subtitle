@@ -35,6 +35,10 @@ test('油猴更新和下载地址与 README 的正式安装链接一致', () => 
 
 test('模型升级和隐私说明与实际行为一致', () => {
   const readme = read('README.md');
+  for (const file of ['README.md', 'index.html', 'youtube-bilingual-subs.user.js']) {
+    assert.match(read(file), /gpt-6\.3-astra/);
+    assert.match(read(file), /字幕样式/);
+  }
   assert.match(readme, /deepseek-flash/);
   assert.match(readme, /DeepSeek-V4\.1-Flash-1017/);
   assert.match(readme, /thinking: \{ type: 'disabled' \}/);

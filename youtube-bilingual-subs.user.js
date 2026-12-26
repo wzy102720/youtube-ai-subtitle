@@ -5,7 +5,7 @@
 // @name:zh-TW   YouTube 雙語字幕（GPT / DeepSeek / Google）
 // @name:en      YouTube Bilingual Subtitles (GPT / DeepSeek / Google)
 // @namespace    https://github.com/wzy102720/youtube-ai-subtitle
-// @version      0.12.4
+// @version      0.12.5
 // @updateURL    https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @downloadURL  https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @description  拦截 YouTube 字幕并翻译到目标语言，按时间轴叠加双语字幕，支持 DeepSeek、GPT（OpenAI）和 Google 翻译
@@ -33,14 +33,13 @@
     targetStore: 'target_lang',
     // 2026-10-17 官方更新：deepseek-flash 指向 DeepSeek-V4.1-Flash-1017。
     model: 'deepseek-flash',
-    openaiModel: 'gpt-6.2-astra',
+    openaiModel: 'gpt-6.3-astra',
     batchSize: 12,
     batchDelayMs: 200,
     requestTimeoutMs: 45000,
     maxAttempts: 3,
     retryDelayMs: 500,
     cacheVersion: 3,
-    debugVisible: true,
     // 系统提示词模板：参数是目标语言的可读名（如 "简体中文 (Simplified Chinese)"）。
     // 源语言不写死——DeepSeek 完全可以自动识别输入语言。
     systemPrompt: (tgtName, engine) =>
@@ -99,7 +98,6 @@
       menu_target:     (cur) => `目标语言 / Target: ${cur}`,
       menu_clearCache: '清除当前视频缓存',
       menu_retry:      '继续翻译未完成字幕',
-      menu_debug:      '开关调试条',
       prompt_setKey:   (provider) => `输入 ${provider} API Key`,
       prompt_target:
         '输入目标语言代码，例如：\n' +
@@ -112,24 +110,10 @@
       alert_lang:      (l) => `已切换到 ${l === 'zh' ? '中文' : 'English'}\n刷新页面生效`,
       alert_target:    (l) => `目标语言切换到 ${l}\n刷新页面生效`,
       alert_cleared:   '已清除当前视频的所有翻译缓存，正在重新处理。',
-      dbg_prefix:      '[字幕] ',
-      dbg_start:       (id) => `启动，视频 ${id}`,
-      dbg_noVideo:     '未找到视频元素',
-      dbg_cacheHit:    (n) => `命中缓存 ${n} 条 ✓`,
-      dbg_waiting:     '请打开 CC 按钮，等待拦截字幕…',
-      dbg_timeout:     '暂未拦截到字幕，保留原生字幕；开启 CC 后会自动重试',
-      dbg_captured:    (n, src) => `已拦截 ${n} 字节 (源: ${src})，解析中…`,
-      dbg_empty:       '解析后字幕为空',
-      dbg_parsed:      (n) => `解析 ${n} 条，先显示原文`,
-      dbg_translating: (e, tgt) => `开始翻译 → ${tgt} (引擎: ${e})`,
       dbg_progress:    (d, t) => `翻译中 ${d}/${t}`,
-      dbg_paused:      (d, t) => `已暂停翻译，保留进度 ${d}/${t}；回到前台后继续`,
-      dbg_restored:    (d, t) => `已恢复翻译进度 ${d}/${t}，继续未完成字幕`,
-      dbg_partial:     (d, t, m) => `已保留译文 ${d}/${t}；未完成：${m}。可在油猴菜单中继续翻译`,
+      dbg_paused:      (d, t) => `已暂停 ${d}/${t}`,
+      dbg_partial:     (d, t, m) => `已保留译文 ${d}/${t}；未完成：${m}`,
       dbg_done:        '翻译完成 ✓',
-      dbg_sameLang:    (l) => `源语言与目标相同 (${l})，跳过翻译`,
-      dbg_transFail:   (m) => `翻译失败：${m}`,
-      dbg_scriptErr:   (m) => `脚本异常：${m}`,
       err_noKey:       (provider) => `未设置 ${provider} API Key`,
       err_incomplete:  '本批译文缺失或格式异常',
     },
@@ -140,7 +124,6 @@
       menu_target:     (cur) => `Target language / 目标: ${cur}`,
       menu_clearCache: 'Clear cache for current video',
       menu_retry:      'Resume unfinished translations',
-      menu_debug:      'Toggle debug banner',
       prompt_setKey:   (provider) => `Enter ${provider} API Key`,
       prompt_target:
         'Enter target language code, for example:\n' +
@@ -153,24 +136,10 @@
       alert_lang:      (l) => `Switched to ${l === 'zh' ? '中文' : 'English'}\nReload the page to take effect.`,
       alert_target:    (l) => `Target language set to ${l}\nReload the page to take effect.`,
       alert_cleared:   'All translation caches for this video cleared. Retrying now.',
-      dbg_prefix:      '[Subs] ',
-      dbg_start:       (id) => `Starting, video ${id}`,
-      dbg_noVideo:     'Video element not found',
-      dbg_cacheHit:    (n) => `Cache hit: ${n} cues ✓`,
-      dbg_waiting:     'Please enable CC button, waiting for captions…',
-      dbg_timeout:     'Waiting for captions; native captions remain available. Enable CC to retry automatically.',
-      dbg_captured:    (n, src) => `Captured ${n} bytes (source: ${src}), parsing…`,
-      dbg_empty:       'Parsed result empty',
-      dbg_parsed:      (n) => `Parsed ${n} cues, showing source first`,
-      dbg_translating: (e, tgt) => `Translating → ${tgt} (engine: ${e})`,
       dbg_progress:    (d, t) => `Translating ${d}/${t}`,
-      dbg_paused:      (d, t) => `Translation paused; ${d}/${t} saved. Return to this page to resume.`,
-      dbg_restored:    (d, t) => `Restored ${d}/${t}; resuming unfinished translations`,
-      dbg_partial:     (d, t, m) => `Saved ${d}/${t}; unfinished: ${m}. Resume from the userscript menu.`,
+      dbg_paused:      (d, t) => `Paused ${d}/${t}`,
+      dbg_partial:     (d, t, m) => `Saved ${d}/${t}; unfinished: ${m}.`,
       dbg_done:        'Translation done ✓',
-      dbg_sameLang:    (l) => `Source matches target (${l}), skipping translation`,
-      dbg_transFail:   (m) => `Translation failed: ${m}`,
-      dbg_scriptErr:   (m) => `Script error: ${m}`,
       err_noKey:       (provider) => `${provider} API key not set`,
       err_incomplete:  'Missing or malformed translations in this batch',
     },
@@ -244,11 +213,32 @@
     }
   });
   GM_registerMenuCommand(T.menu_retry, () => refreshCurrentVideo());
-  GM_registerMenuCommand(T.menu_debug, () => {
-    CFG.debugVisible = !CFG.debugVisible;
-    const d = document.getElementById('ytdsk-debug');
-    if (d) d.style.display = CFG.debugVisible ? '' : 'none';
-  });
+  // 样式仅保存在本机，调节字号不触发重新翻译。
+  const STYLE_KEY = 'yt_bilingual_style_v1';
+  const ranges = {target: [12, 48, 24], source: [10, 36, 16], bottom: [4, 40, 13], shade: [0, 90, 48]};
+  function readStyle(raw) {
+    let saved;
+    try { saved = JSON.parse(raw); } catch {}
+    const value = {progress: saved?.progress !== false,
+      convertChinese: saved?.convertChinese === true};
+    for (const [key, [min, max, fallback]] of Object.entries(ranges)) {
+      const n = saved?.[key];
+      value[key] = Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+    }
+    return value;
+  }
+  let appearance = readStyle(GM_getValue(STYLE_KEY, ''));
+  let openStyle = () => {};
+  const labels = LOCALE === 'zh' ? {
+    title: '字幕样式', close: '关闭', target: '译文字号', source: '原文字号', bottom: '底部距离',
+    shade: '背景深度', progress: '显示翻译进度', reset: '恢复默认',
+    convertChinese: '简繁互译', more: '更多选项', sample: ['你好，世界。', 'Hello, world.'],
+  } : {
+    title: 'Subtitle style', close: 'Close', target: 'Translation', source: 'Original', bottom: 'Position',
+    shade: 'Background', progress: 'Show progress', reset: 'Reset',
+    convertChinese: 'Convert Chinese variants', more: 'More options', sample: ['Hello, world.', 'Bonjour, le monde.'],
+  };
+  GM_registerMenuCommand(labels.title, () => openStyle());
 
   function abortError() {
     const error = new Error('Task cancelled');
@@ -268,7 +258,7 @@
     });
   }
   const videoId = () => {
-    try { return new URL(location.href).searchParams.get('v'); } catch (e) { return null; }
+    try { const u = new URL(location.href); return u.pathname === '/watch' ? u.searchParams.get('v') : null; } catch (e) { return null; }
   };
   function requestError(message, retryable = true) {
     const error = new Error(message);
@@ -387,6 +377,18 @@
     if (/^zh-(hant(?:-|$)|tw$|hk$|mo$)/.test(value)) return 'zh-hant';
     return value;
   }
+  const isChinese = code => /^(zh|cmn|yue)(-|$)/.test(normalizeLanguage(code));
+  function skipTranslation(source, target) {
+    const src = normalizeLanguage(source), dst = normalizeLanguage(target);
+    if (!src) return false;
+    if (src === dst) return true;
+    if (!isChinese(src) || !isChinese(dst)) return false;
+    // 只有明确的简体与繁体轨道才支持按需转换。YouTube 的自动字幕也可能只标 zh。
+    return !(appearance.convertChinese && ['zh-hans', 'zh-hant'].includes(src) &&
+      ['zh-hans', 'zh-hant'].includes(dst));
+  }
+  const ccEnabled = () =>
+    document.querySelector?.('.html5-video-player .ytp-subtitles-button')?.getAttribute('aria-pressed') !== 'false';
   const isEnglish = code => /^en(?:-|$)/.test(normalizeLanguage(code));
 
   // ============ 拦截 YouTube 字幕请求 ============
@@ -473,28 +475,219 @@
 
   function main() {
 
-  // ============ 调试条 ============
-  function ensureDebug() {
-    if (document.getElementById('ytdsk-debug')) return;
-    const d = document.createElement('div');
-    d.id = 'ytdsk-debug';
-    d.style.cssText = `
-      position: fixed; top: 8px; left: 50%; transform: translateX(-50%);
-      max-width: 92vw; background: rgba(0,0,0,0.85); color: #0f0;
-      font: 12px/1.4 monospace; padding: 6px 12px; border-radius: 6px;
-      z-index: 2147483647; pointer-events: none; text-align: center;
-      white-space: pre-wrap;
-      ${CFG.debugVisible ? '' : 'display:none;'}
-    `;
-    (document.body || document.documentElement).appendChild(d);
+  // 只在播放器内显示实际翻译进度。等待、无字幕、相同语言和缓存命中均静默处理。
+  let notice, noticeTimer, styleButton, panel, controlHost, idleTimer;
+  function clearNotice() {
+    clearTimeout(noticeTimer);
+    notice?.remove();
+    notice = null;
   }
-  function dbg(msg, color) {
-    ensureDebug();
-    const d = document.getElementById('ytdsk-debug');
-    if (d) { d.style.color = color || '#0f0'; d.style.opacity = '1'; d.textContent = T.dbg_prefix + msg; }
-    console.log('[yt-bisubs]', msg);
+  function showNotice(text, state, ratio = 0) {
+    if (!nativeCaptionHost || (!appearance.progress && state !== 'error')) return;
+    clearTimeout(noticeTimer);
+    if (!notice) {
+      notice = document.createElement('div');
+      notice.id = 'ytdsk-debug';
+      notice.setAttribute('role', 'status');
+      notice.setAttribute('aria-live', 'polite');
+      nativeCaptionHost.appendChild(notice);
+    }
+    notice.className = 'ytdsk-' + state;
+    notice.style.setProperty('--fraction', Math.round(100 * ratio) + '%');
+    notice.textContent = text;
+    if (state === 'done' || state === 'error') {
+      noticeTimer = setTimeout(clearNotice, state === 'done' ? 1450 : 6500);
+    }
   }
-  const dbgErr = msg => dbg(msg, '#f77');
+  function showProgress(done, total) {
+    const paused = pagePaused();
+    showNotice(paused ? T.dbg_paused(done, total) : T.dbg_progress(done, total),
+      paused ? 'paused' : done ? 'busy' : 'starting', total ? done / total : 0);
+  }
+  function styleCaptions(el, preview = false) {
+    if (!el) return;
+    const scale = preview ? 0.78 : 1;
+    el.style.setProperty('--tgt-size', appearance.target * scale + 'px');
+    el.style.setProperty('--src-size', appearance.source * scale + 'px');
+    el.style.setProperty('--shade', String(appearance.shade / 100));
+    if (!preview) el.style.bottom = appearance.bottom + '%';
+  }
+  function node(parent, tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text !== undefined) el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  }
+  function action(parent, className, title, text, run) {
+    const el = node(parent, 'button', className, text);
+    el.type = 'button';
+    el.title = title;
+    el.setAttribute('aria-label', title);
+    el.addEventListener('click', event => {
+      event.stopPropagation();
+      event.preventDefault();
+      run(event);
+    });
+    return el;
+  }
+  function wakeControls() {
+    if (!styleButton) return;
+    styleButton.classList.add('ytdsk-awake');
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => styleButton?.classList.remove('ytdsk-awake'), 2300);
+  }
+  function closePanel() {
+    panel?.remove();
+    panel = null;
+    styleButton?.setAttribute('aria-expanded', 'false');
+    wakeControls();
+  }
+  function removeControls() {
+    closePanel();
+    clearTimeout(idleTimer);
+    controlHost?.removeEventListener('pointermove', wakeControls);
+    controlHost?.removeEventListener('pointerdown', wakeControls);
+    styleButton?.remove();
+    styleButton = controlHost = null;
+  }
+  function shield(el) {
+    for (const type of ['pointerdown', 'mousedown', 'touchstart', 'click', 'dblclick', 'keyup']) {
+      el.addEventListener(type, event => event.stopPropagation());
+    }
+    el.addEventListener('keydown', event => {
+      // Aa 获得焦点时，保留 YouTube 的播放、字幕和全屏快捷键。
+      if (el === styleButton && event.key !== 'Enter' && event.key !== ' ') return;
+      event.stopPropagation();
+      if (event.key === 'Escape' || styleShortcut(event)) {
+        event.preventDefault();
+        closePanel();
+        controlHost?.focus({preventScroll: true});
+      }
+    });
+  }
+  function mountControls(host) {
+    if (!host || (controlHost === host && styleButton?.parentElement === host)) return;
+    removeControls();
+    controlHost = host;
+    styleButton = action(host, 'ytdsk-style-button', labels.title, 'Aa', () => panel ? closePanel() : openStyle());
+    styleButton.id = 'ytdsk-toggle';
+    styleButton.setAttribute('aria-expanded', 'false');
+    styleButton.setAttribute('aria-haspopup', 'dialog');
+    shield(styleButton);
+    host.addEventListener('pointermove', wakeControls, {passive: true});
+    host.addEventListener('pointerdown', wakeControls, {passive: true});
+    wakeControls();
+  }
+  function persistStyle() {
+    GM_setValue(STYLE_KEY, JSON.stringify(appearance));
+  }
+  function populateActions(parent) {
+    const row = node(parent, 'div', 'ytdsk-actions');
+    action(row, '', T.menu_retry, LOCALE === 'zh' ? '继续翻译' : 'Resume', event => {
+      if (!event.isTrusted) return;
+      closePanel();
+      refreshCurrentVideo();
+    });
+  }
+  openStyle = () => {
+    if (!videoId()) return;
+    const video = videoEl || findMainVideo();
+    const host = video?.closest('.html5-video-player') || findHostFor(video);
+    if (!host) return;
+    injectStyle();
+    mountControls(host);
+    closePanel();
+    panel = node(host, 'section', 'ytdsk-panel');
+    panel.id = 'ytdsk-panel';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', labels.title);
+    styleButton.setAttribute('aria-expanded', 'true');
+    shield(panel);
+    const header = node(panel, 'div', 'ytdsk-row ytdsk-heading');
+    node(header, 'strong', '', labels.title);
+    const model = engines[getEngine()].model;
+    node(header, 'span', 'ytdsk-model', model.replace(/^gpt-([\d.]+)-astra$/, 'GPT-$1 Astra'));
+    const dismiss = action(header, 'ytdsk-close', labels.close, '×', closePanel);
+    const preview = node(panel, 'div', 'ytdsk-preview');
+    node(preview, 'div', 'ytdsk-translation', labels.sample[0]);
+    node(preview, 'div', 'ytdsk-original', labels.sample[1]);
+    styleCaptions(preview, true);
+
+    for (const [key, [min, max]] of Object.entries(ranges)) {
+      const row = node(panel, 'label', 'ytdsk-row ytdsk-range');
+      node(row, 'span', '', labels[key]);
+      const input = node(row, 'input');
+      input.type = 'range';
+      input.id = 'ytdsk-' + key;
+      input.min = min;
+      input.max = max;
+      input.step = '1';
+      input.value = appearance[key];
+      input.setAttribute('aria-label', labels[key]);
+      const out = node(row, 'output');
+      const render = () => {
+        out.textContent = appearance[key] + (key === 'target' || key === 'source' ? ' px' : '%');
+        input.style.setProperty('--value', (appearance[key] - min) * 100 / (max - min) + '%');
+      };
+      input.addEventListener('input', () => {
+        appearance[key] = Number(input.value);
+        styleCaptions(overlay);
+        styleCaptions(preview, true);
+        render();
+      });
+      input.addEventListener('change', persistStyle);
+      render();
+    }
+    const toggles = node(panel, 'div', 'ytdsk-toggles');
+    for (const key of ['progress', 'convertChinese']) {
+      if (key === 'convertChinese' && !isChinese(TARGET)) continue;
+      const row = node(toggles, 'label', 'ytdsk-row');
+      node(row, 'span', '', labels[key]);
+      const input = node(row, 'input');
+      input.type = 'checkbox';
+      input.id = 'ytdsk-' + key;
+      input.setAttribute('role', 'switch');
+      input.checked = appearance[key];
+      input.addEventListener('change', () => {
+        appearance[key] = input.checked;
+        persistStyle();
+        styleCaptions(overlay);
+        styleCaptions(preview, true);
+        if (key === 'progress') {
+          if (!input.checked) clearNotice();
+          else if (activeTask?.status === 'translating') {
+            const list = activeTask.cues;
+            showProgress(list.filter(c => c.tgt?.trim()).length, list.length);
+          }
+        }
+        if (key === 'convertChinese' && isChinese(capturedTranscripts.get(videoId())?.srcLang)) refreshCurrentVideo();
+      });
+    }
+    const footer = node(panel, 'div', 'ytdsk-row ytdsk-footer');
+    action(footer, 'ytdsk-reset', labels.reset, labels.reset, () => {
+      const wasConverting = appearance.convertChinese;
+      appearance = readStyle('');
+      persistStyle();
+      styleCaptions(overlay);
+      if (wasConverting && isChinese(capturedTranscripts.get(videoId())?.srcLang)) refreshCurrentVideo();
+      else openStyle();
+    });
+    populateActions(footer);
+    dismiss.focus({preventScroll: true});
+  };
+  document.addEventListener('pointerdown', event => {
+    if (panel && !panel.contains(event.target) && !styleButton?.contains(event.target)) closePanel();
+  }, true);
+  const styleShortcut = event => event.altKey && event.shiftKey && event.code === 'KeyS';
+  document.addEventListener('keydown', event => {
+    if (styleShortcut(event) && videoId() &&
+        !event.target?.closest?.('input, textarea, [contenteditable="true"]')) {
+      event.preventDefault();
+      panel ? closePanel() : openStyle();
+    }
+  });
+
 
   // ============ 翻译引擎 ============
   async function translateModelBatch(lines, task, context) {
@@ -929,7 +1122,6 @@
 
   // ============ 渲染 ============
   // 多语言字体栈：覆盖 CJK + 拉丁 + 阿拉伯 + 印地 + 泰文
-  let visible = true;
   let overlay, tgtEl, srcEl, videoEl, nativeCaptionHost;
   let cues = [], rafId = null;
 
@@ -939,33 +1131,110 @@
     s.id = 'ytdsk-style';
     s.textContent = `
       #ytdsk-overlay {
-        left: 0; right: 0; bottom: 12%;
-        text-align: center; pointer-events: none; z-index: 2147483646;
-        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI",
-                     "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei",
-                     "Hiragino Kaku Gothic ProN", "Yu Gothic", "Meiryo",
-                     "Malgun Gothic", "Apple SD Gothic Neo",
-                     "Noto Sans CJK SC", "Noto Sans CJK JP", "Noto Sans CJK KR",
-                     "Noto Sans Arabic", "Noto Sans Devanagari", "Noto Sans Thai",
-                     sans-serif;
-        padding: 0 4%;
+        left:0; right:0; display:flex; flex-direction:column; align-items:center;
+        gap:2px; padding:0 4%; text-align:center; pointer-events:none;
+        z-index:54; overflow-wrap:anywhere; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
       }
-      #ytdsk-tgt {
-        font-size: 16px; font-weight: 700; color: #fff; line-height: 1.3;
-        text-shadow: 0 0 4px #000, 0 0 8px #000, 1px 1px 2px #000;
+      #ytdsk-overlay > div, .ytdsk-preview > div {
+        width:fit-content; max-width:100%; box-sizing:border-box; white-space:pre-wrap;
+        background:rgb(6 10 16 / var(--shade)); padding:.12em .45em .16em;
+        border-radius:.32em; text-shadow:0 1px 3px #000c, 0 0 8px #0006;
+        line-height:1.28; text-wrap:balance; text-align:center;
       }
-      #ytdsk-src {
-        font-size: 10px; color: rgba(255,255,255,0.92); line-height: 1.25;
-        margin-top: 2px; font-weight: 500;
-        text-shadow: 0 0 4px #000, 0 0 6px #000, 1px 1px 2px #000;
-      }
+      #ytdsk-overlay > div:empty { display:none }
+      #ytdsk-tgt, .ytdsk-preview > .ytdsk-translation { font-size:var(--tgt-size); font-weight:650; color:white }
+      #ytdsk-src, .ytdsk-preview > .ytdsk-original { font-size:var(--src-size); font-weight:450; color:#edf2f7 }
       .ytdsk-active .ytp-caption-window-container, .ytdsk-active .caption-window,
-      .ytdsk-active .player-timedtext, .ytdsk-active .captions-text {
-        visibility: hidden !important;
+      .ytdsk-active .player-timedtext, .ytdsk-active .captions-text { visibility:hidden !important }
+      #ytdsk-debug, .ytdsk-style-button, #ytdsk-panel {
+        position:absolute; box-sizing:border-box; z-index:66; top:14px;
+        color:#f7fbff; background:rgba(17,21,29,.89);
+        border:1px solid rgba(255,255,255,.14); box-shadow:0 4px 16px #0003;
+        -webkit-backdrop-filter:blur(18px); backdrop-filter:blur(18px);
+        font:500 13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",system-ui,sans-serif;
+        text-shadow:none; letter-spacing:normal; white-space:normal;
+        --mint:#78e7c7; direction:ltr; text-align:left;
       }
-      @media (max-width: 900px) {
-        #ytdsk-tgt { font-size: 12px; }
-        #ytdsk-src { font-size: 9px; }
+      #ytdsk-debug {
+        left:14px; max-width:min(370px, calc(100% - 92px)); padding:7px 13px 7px 10px;
+        display:flex; align-items:center; gap:8px; pointer-events:none;
+        font-size:12px; font-variant-numeric:tabular-nums; border-radius:17px;
+        overflow-wrap:anywhere; animation:ytdsk-enter .18s ease-out;
+      }
+      #ytdsk-debug::before {
+        content:""; flex:none; width:14px; height:14px; border-radius:50%;
+        background:conic-gradient(var(--mint) var(--fraction),#ffffff38 0);
+        -webkit-mask:radial-gradient(circle,transparent 45%,#000 49%);
+        mask:radial-gradient(circle,transparent 45%,#000 49%);
+      }
+      #ytdsk-debug.ytdsk-starting::before {
+        background:conic-gradient(transparent,var(--mint)); animation:ytdsk-spin 1s linear infinite;
+      }
+      #ytdsk-debug.ytdsk-done::before, #ytdsk-debug.ytdsk-error::before {
+        width:7px; height:7px; margin:0 3px; background:var(--mint); -webkit-mask:none; mask:none;
+      }
+      #ytdsk-debug.ytdsk-error::before { background:#ffb99c }
+      #ytdsk-debug.ytdsk-done { animation:ytdsk-away .28s 1.14s both }
+      @keyframes ytdsk-enter { from { opacity:0; transform:translateY(-4px) } }
+      @keyframes ytdsk-spin { to { transform:rotate(1turn) } }
+      @keyframes ytdsk-away { to { opacity:0; transform:translateY(-3px) } }
+      button.ytdsk-style-button {
+        right:14px; height:33px; width:41px; border-radius:11px; padding:0; text-align:center;
+        font-size:15px; font-weight:650; cursor:pointer; opacity:0; pointer-events:none;
+        transition:opacity .18s, background .18s;
+      }
+      button.ytdsk-style-button:is(.ytdsk-awake,:focus-visible,:hover) { opacity:1; pointer-events:auto }
+      button.ytdsk-style-button:hover { background:#283c3b; color:var(--mint) }
+      button.ytdsk-style-button[aria-expanded="true"] { visibility:hidden }
+      #ytdsk-panel {
+        top:12px; right:12px; width:min(318px,calc(100% - 24px)); max-height:calc(100% - 24px);
+        overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; padding:13px 17px;
+        border-radius:18px; z-index:90; background:rgba(22,26,33,.96);
+        box-shadow:0 12px 38px #0005; color-scheme:dark; animation:ytdsk-enter .16s ease-out;
+      }
+      #ytdsk-panel * { box-sizing:border-box }
+      #ytdsk-panel .ytdsk-row { display:flex; gap:12px; align-items:center; justify-content:space-between; min-height:34px }
+      #ytdsk-panel button {
+        appearance:none; border:0; border-radius:8px; padding:6px 8px; background:transparent;
+        cursor:pointer; color:var(--mint); font:inherit; white-space:nowrap;
+      }
+      #ytdsk-panel button:hover { background:#ffffff12 }
+      #ytdsk-panel :focus-visible, button.ytdsk-style-button:focus-visible { outline:2px solid var(--mint); outline-offset:2px }
+      #ytdsk-panel strong { font-size:16px; font-weight:650; letter-spacing:.01em }
+      #ytdsk-panel .ytdsk-model { font-size:11px; color:#a7b3bf; margin-left:auto }
+      #ytdsk-panel .ytdsk-close { font:22px/1 system-ui; padding:2px; width:28px; height:28px; color:#ddd; margin-right:-5px }
+      #ytdsk-panel .ytdsk-preview {
+        display:flex; flex-direction:column; align-items:center; justify-content:center; border-radius:10px;
+        background:radial-gradient(ellipse at 80% 10%,#668a93,transparent 60%),linear-gradient(155deg,#324f66,#17232f);
+        height:92px; padding:6px; overflow:hidden; margin:10px 0 12px;
+      }
+      #ytdsk-panel .ytdsk-preview > div { white-space:nowrap; line-height:1.1; padding:.08em .35em .12em }
+      #ytdsk-panel label { cursor:pointer; margin:0; color:#f1f4fa }
+      #ytdsk-panel .ytdsk-range { display:grid; grid-template-columns:5.4em 1fr 46px }
+      #ytdsk-panel output { font:500 12px/1.2 system-ui; font-variant-numeric:tabular-nums; color:#b9d9d8; text-align:right }
+      #ytdsk-panel input { margin:0; cursor:pointer; appearance:none; -webkit-appearance:none; border:0; box-shadow:none }
+      #ytdsk-panel input[type="range"] {
+        width:100%; min-width:0; height:24px; padding:0; background:linear-gradient(to right,var(--mint) var(--value),#ffffff30 0) center/100% 4px no-repeat;
+      }
+      #ytdsk-panel input[type="range"]::-webkit-slider-thumb {
+        -webkit-appearance:none; width:14px; height:14px; border:0; border-radius:50%; background:#fff; box-shadow:0 1px 4px #0004;
+      }
+      #ytdsk-panel input[type="range"]::-moz-range-thumb { width:14px; height:14px; border:0; border-radius:50%; background:white }
+      #ytdsk-panel .ytdsk-toggles { border-block:1px solid #ffffff1e; padding:7px 0; margin:8px 0 }
+      #ytdsk-panel input[type="checkbox"] {
+        flex:none; display:block; width:34px; height:20px; border-radius:14px; padding:3px; background:#535962; transition:background .16s;
+      }
+      #ytdsk-panel input[type="checkbox"]::before {
+        display:block; content:""; width:14px; height:14px; border-radius:50%; background:#fff; transition:transform .16s;
+      }
+      #ytdsk-panel input[type="checkbox"]:checked { background:var(--mint) }
+      #ytdsk-panel input[type="checkbox"]:checked::before { background:#152b29; transform:translateX(14px) }
+      #ytdsk-panel .ytdsk-reset { color:#b7c1cc; margin-left:-6px }
+      #ytdsk-panel .ytdsk-actions { display:flex; gap:2px; margin-right:-5px }
+      #ytdsk-panel .ytdsk-more { display:grid; gap:4px; padding-top:6px }
+      #ytdsk-panel .ytdsk-more button { text-align:left; color:#dce2e8; background:#ffffff0a }
+      @media (prefers-reduced-motion:reduce) {
+        #ytdsk-panel, #ytdsk-debug, #ytdsk-debug::before, #ytdsk-panel input, button.ytdsk-style-button { animation:none !important; transition:none !important }
       }
     `;
     document.head.appendChild(s);
@@ -989,24 +1258,27 @@
 
   function ensureOverlay() {
     const host = videoEl ? findHostFor(videoEl) : null;
-    const target = host || document.body;
     const captionHost = videoEl?.closest('.html5-video-player') || host;
+    const target = captionHost || document.body;
     if (nativeCaptionHost !== captionHost) {
       setOverlayActive(false);
       nativeCaptionHost = captionHost;
+      if (notice && captionHost) captionHost.appendChild(notice);
     }
+    mountControls(captionHost);
     if (overlay && overlay.parentElement === target) return;
     overlay?.remove();
     overlay = document.createElement('div');
     overlay.id = 'ytdsk-overlay';
+    styleCaptions(overlay);
     const _tgt = document.createElement('div'); _tgt.id = 'ytdsk-tgt';
     const _src = document.createElement('div'); _src.id = 'ytdsk-src';
     overlay.appendChild(_tgt);
     overlay.appendChild(_src);
-    if (host) {
-      if (getComputedStyle(host).position === 'static') host.style.position = 'relative';
+    if (captionHost) {
+      if (getComputedStyle(captionHost).position === 'static') captionHost.style.position = 'relative';
       overlay.style.position = 'absolute';
-      host.appendChild(overlay);
+      captionHost.appendChild(overlay);
     } else {
       overlay.style.position = 'fixed';
       document.body.appendChild(overlay);
@@ -1018,6 +1290,8 @@
     nativeCaptionHost?.classList.toggle('ytdsk-active', active);
   }
   function resetDisplay() {
+    clearNotice();
+    removeControls();
     if (rafId) cancelAnimationFrame(rafId);
     rafId = null;
     setOverlayActive(false);
@@ -1029,7 +1303,7 @@
   function renderCurrentCue() {
     if (activeTask && !isCurrent(activeTask)) { resetDisplay(); return; }
     if (!tgtEl || !srcEl) return;
-    if (!videoEl || !cues.length || !visible) {
+    if (!videoEl || !cues.length) {
       tgtEl.textContent = ''; srcEl.textContent = '';
       setOverlayActive(false);
       return;
@@ -1158,7 +1432,7 @@
   }
 
   async function processVideo(id, suppliedCapture = null, force = false) {
-    if (!id || id !== videoId()) return;
+    if (!id || id !== videoId() || !ccEnabled()) return;
     const capturedAtStart = suppliedCapture || capturedTranscripts.get(id);
     const engine = getEngine();
     const {model, keyStore} = engines[engine];
@@ -1174,7 +1448,6 @@
     activeTask = task;
     resetDisplay();
     try {
-      dbg(T.dbg_start(id));
       let currentVideo = null;
       for (let i = 0; i < 80 && !currentVideo; i++) {
         requireCurrent(task);
@@ -1182,25 +1455,23 @@
         if (!currentVideo) await sleep(250, task.signal);
       }
       requireCurrent(task);
-      if (!currentVideo) { task.status = 'no-video'; dbgErr(T.dbg_noVideo); return; }
-      videoEl = currentVideo;
-      injectStyle();
-      ensureOverlay();
-      dbg(T.dbg_waiting);
+      if (!currentVideo) { task.status = 'no-video'; return; }
       task.status = 'waiting';
       const captured = capturedAtStart || await waitForCapture(id, task.signal);
       requireCurrent(task);
-      if (!captured) { task.status = 'waiting-late'; dbgErr(T.dbg_timeout); return; }
+      if (!captured) { task.status = 'waiting-late'; return; }
       task.signature = captured.signature;
       const { body, srcLang } = captured;
-      dbg(T.dbg_captured(body.length, srcLang || '?'));
+      if (skipTranslation(srcLang, task.target)) { task.status = 'native'; return; }
       const parsed = parseBody(body, srcLang);
-      if (!parsed.length) { task.status = 'error'; dbgErr(T.dbg_empty); return; }
+      if (!parsed.length) { task.status = 'native'; return; }
+      videoEl = findMainVideo() || currentVideo;
+      injectStyle();
+      ensureOverlay();
       const cached = readCache(task, captured, parsed);
       if (cached) {
         cues = cached;
         task.status = 'complete';
-        dbg(T.dbg_cacheHit(cues.length));
         startTick();
         return;
       }
@@ -1210,44 +1481,25 @@
       task.captured = captured;
       const restored = readProgress(task, captured, taskCues);
       cues = taskCues;
-      dbg(T.dbg_parsed(cues.length));
       startTick();
-      // 仅跳过明确相同的语言；简体、繁体分别比较，不按主语言粗略合并。
-      const sourceLanguage = normalizeLanguage(srcLang);
-      if (sourceLanguage && sourceLanguage === normalizeLanguage(task.target)) {
-        for (const cue of taskCues) cue.tgt = cue.src;
-        writeCache(task, captured, taskCues);
-        task.status = 'complete';
-        renderCurrentCue();
-        dbg(T.dbg_sameLang(srcLang || TARGET));
-        return;
-      }
       task.status = pagePaused() ? 'paused' : 'translating';
-      if (pagePaused()) dbg(T.dbg_paused(restored, taskCues.length));
-      else if (restored) dbg(T.dbg_restored(restored, taskCues.length));
-      else dbg(T.dbg_translating(task.engine, langName(task.target)));
+      showProgress(restored, taskCues.length);
       await translateCues(taskCues, task, (done, total) => {
         if (!isCurrent(task)) return;
         writeProgress(task);
         renderCurrentCue();
-        dbg(pagePaused() ? T.dbg_paused(done, total) : T.dbg_progress(done, total));
+        showProgress(done, total);
       });
       writeCache(task, captured, taskCues);
       task.status = 'complete';
       renderCurrentCue();
-      dbg(T.dbg_done);
-      setTimeout(() => {
-        if (!isCurrent(task)) return;
-        const d = document.getElementById('ytdsk-debug');
-        if (d) d.style.opacity = '0.3';
-      }, 3000);
+      showNotice(T.dbg_done, 'done', 1);
     } catch (err) {
       if (err.name === 'AbortError' || !isCurrent(task)) return;
       task.status = 'error';
       task.recoverable = err.retryable === true;
-      if (task.cues) dbgErr(T.dbg_partial(task.cues.filter(cue => cue.tgt?.trim()).length,
-        task.cues.length, err.message || err));
-      else dbgErr(T.dbg_transFail(err.message || err));
+      if (task.cues) showNotice(T.dbg_partial(task.cues.filter(cue => cue.tgt?.trim()).length,
+        task.cues.length, err.message || err), 'error');
       console.error('[yt-bisubs]', err);
     }
   }
@@ -1270,10 +1522,11 @@
     });
   }
 
-  let lastVid = null;
+  let lastVid = null, ccLast = ccEnabled();
   // 常驻监听让超时后的字幕和同视频的新轨道都能启动新任务。
   captureCallbacks.add((id, captured) => {
-    if (id !== videoId()) return;
+    if (id !== videoId() || !ccEnabled()) return;
+    ccLast = true;
     lastVid = id;
     void processVideo(id, captured);
   });
@@ -1286,15 +1539,17 @@
     // 恢复事件漏发时，前台仍运行的定时器也能唤醒翻译。
     confirmForeground();
     const id = videoId();
-    if (id !== lastVid) {
+    const ccNow = ccEnabled();
+    if (id !== lastVid || ccNow !== ccLast) {
       lastVid = id;
-      if (id) void processVideo(id);
+      ccLast = ccNow;
+      if (id && ccNow) void processVideo(id);
       else {
         activeTask?.controller.abort();
         activeTask = null;
         resetDisplay();
       }
-    } else if (id && activeTask?.status === 'no-video' && findMainVideo()) {
+    } else if (id && ccNow && activeTask?.status === 'no-video' && findMainVideo()) {
       void processVideo(id, null, true);
     } else if (id && videoEl) {
       const currentVideo = findMainVideo();
@@ -1313,7 +1568,7 @@
       writeProgress(task);
       if (task.status === 'translating' || task.status === 'paused') {
         task.status = 'paused';
-        dbg(T.dbg_paused(task.cues.filter(cue => cue.tgt?.trim()).length, task.cues.length));
+        showProgress(task.cues.filter(cue => cue.tgt?.trim()).length, task.cues.length);
       }
       return;
     }
@@ -1326,11 +1581,14 @@
       void processVideo(task.id, null, true);
     } else if (task.status === 'paused') {
       task.status = 'translating';
-      dbg(T.dbg_restored(task.cues.filter(cue => cue.tgt?.trim()).length, task.cues.length));
+      showProgress(task.cues.filter(cue => cue.tgt?.trim()).length, task.cues.length);
     }
   });
   document.addEventListener('yt-navigate-finish', syncNavigation);
-  setInterval(syncNavigation, 1000);
+  document.addEventListener('click', event => {
+    if (event.target?.closest?.('.ytp-subtitles-button')) setTimeout(syncNavigation, 60);
+  }, true);
+  setInterval(syncNavigation, 500);
   syncNavigation();
 
   } // end main()

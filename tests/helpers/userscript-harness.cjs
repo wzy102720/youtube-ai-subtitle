@@ -77,7 +77,10 @@ function createHarness(options = {}) {
   class Element {
     constructor(tag) {
       this.tagName = tag; this.children = []; this.parentElement = null;
-      this.style = {}; this.textContent = ''; this.offsetWidth = 1280; this.offsetHeight = 720;
+      this.handlers = new Map();
+      this.attributes = new Map();
+      this.style = {setProperty(key, value) { this[key] = String(value); }};
+      this.textContent = ''; this.offsetWidth = 1280; this.offsetHeight = 720;
       const classes = new Set();
       this.classList = {
         add: name => classes.add(name), remove: name => classes.delete(name),
@@ -87,6 +90,28 @@ function createHarness(options = {}) {
           return enabled;
         },
       };
+    }
+    get id() { return this._id; }
+    set id(value) {
+      if (this._id) ids.delete(this._id);
+      this._id = value;
+      if (this.parentElement) ids.set(value, this);
+    }
+    setAttribute(key, value) { this.attributes.set(key, String(value)); }
+    getAttribute(key) { return this.attributes.get(key) ?? null; }
+    addEventListener(name, fn) {
+      if (!this.handlers.has(name)) this.handlers.set(name, new Set());
+      this.handlers.get(name).add(fn);
+    }
+    removeEventListener(name, fn) { this.handlers.get(name)?.delete(fn); }
+    dispatch(name, event = {}) {
+      this.handlers.get(name)?.forEach(fn => fn({target: this, isTrusted: true,
+        stopPropagation() {}, preventDefault() {}, ...event}));
+    }
+    focus() { document.activeElement = this; }
+    contains(element) {
+      for (let el = element; el; el = el.parentElement) if (el === this) return true;
+      return false;
     }
     appendChild(child) {
       child.parentElement = this; this.children.push(child);

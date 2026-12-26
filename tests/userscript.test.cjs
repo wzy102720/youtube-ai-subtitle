@@ -195,19 +195,23 @@ test('字幕请求乱序返回时，旧请求不能取代后发请求的轨道',
 });
 
 for (const [source, target, text, translate] of [
-  ['zh-TW', 'zh-CN', '這是一個測試。', true],
-  ['zh-Hant', 'zh-CN', '這是一個測試。', true],
-  ['zh-CN', 'zh-TW', '这是一个测试。', true],
+  ['zh-TW', 'zh-CN', '這是一個測試。', false],
+  ['zh-Hant', 'zh-CN', '這是一個測試。', false],
+  ['zh-CN', 'zh-TW', '这是一个测试。', false],
   ['zh-Hans', 'zh-CN', '这是一个测试。', false],
   ['zh-Hant-HK', 'zh-TW', '這是一個測試。', false],
-  ['zh', 'zh-CN', '这是中文。', true],
+  ['zh', 'zh-CN', '这是中文。', false],
+  ['yue-HK', 'zh-CN', '你好。', false],
+  ['cmn', 'zh-CN', '你好。', false],
+  ['zh', 'en', '这是中文。', true],
   ['en', 'en', 'An English sentence.', false],
 ]) {
   test(`语言比较 ${source} → ${target}：${translate ? '调用翻译' : '明确同语言时跳过'}`, async () => {
     const h = createHarness({target});
     await h.capture('A', transcript([text]), source);
     assert.equal(h.requests.length, translate ? 1 : 0);
-    assert.equal(h.targetText(), translate ? '谷歌译文。' : text);
+    assert.equal(h.targetText(), translate ? '谷歌译文。' : '');
+    if (!translate) assertNative(h);
   });
 }
 
@@ -215,7 +219,7 @@ test('YouTube 已自动翻译的字幕以 tlang 作为正文语言', async () =>
   const h = createHarness({target: 'en'});
   await h.capture('A', transcript(['Already in English.']), 'es', {tlang: 'en'});
   assert.equal(h.requests.length, 0);
-  assert.equal(h.targetText(), 'Already in English.');
+  assertNative(h);
 });
 
 test('同语言不同字幕类型不能混用缓存；完全相同的响应不会重复翻译', async () => {
@@ -375,7 +379,7 @@ test('首次选择 GPT 可取消或保存独立密钥，切换后读取对应缓
   assert.equal(request.headers.Authorization, 'Bearer test-openai-key');
   assert.equal(request.method, 'POST');
   const data = JSON.parse(request.data);
-  assert.equal(data.model, 'gpt-6.2-astra');
+  assert.equal(data.model, 'gpt-6.3-astra');
   assert.equal(data.store, false);
   assert.match(data.instructions, /Simplified Chinese/);
   assert.match(data.input, /\[1\] Hello there\./);
@@ -446,7 +450,7 @@ test('GPT 重试时保留邻句消歧上下文，并按编号将乱序译文放�
 });
 
 for (const origin of ['https://www.youtube.com', 'https://m.youtube.com']) {
-  test(`翻译时播放器没有引擎选择框，顶部保留进度，油猴菜单可以切换到 GPT（${origin}）`, async () => {
+  test(`翻译时播放器没有引擎选择框，播放器内短暂显示进度，油猴菜单可以切换到 GPT（${origin}）`, async () => {
     const h = createHarness({origin, respond(request, index) {
       if (request.url === 'https://api.openai.com/v1/responses') answerGPT(request, '[1] 你好。\n[2] 再见。');
       else if (index === 0) request.onload({status: 200, responseText: JSON.stringify([[['你好。']]])});
@@ -469,10 +473,164 @@ for (const origin of ['https://www.youtube.com', 'https://m.youtube.com']) {
     await flush();
     assert.equal(pending.aborted, true);
     assert.equal(h.storage.get('translate_engine'), 'openai');
-    assert.equal(JSON.parse(h.requests.at(-1).data).model, 'gpt-6.2-astra');
+    assert.equal(JSON.parse(h.requests.at(-1).data).model, 'gpt-6.3-astra');
     assert.equal(h.targetText(), '你好。');
-    assert.match(banner.textContent, /翻译完成/);
-    await h.clock.advance(1000);
+    assert.match(h.ids.get('ytdsk-debug').textContent, /翻译完成/);
+    await h.clock.advance(1500);
+    assert.equal(h.ids.has('ytdsk-debug'), false);
     assert.equal(h.ids.has('ytdsk-engine-picker'), false);
   });
 }
+
+function assertNative(h) {
+  assert.equal(h.nativeHidden(), false);
+  for (const id of ['ytdsk-overlay', 'ytdsk-debug', 'ytdsk-toggle', 'ytdsk-panel']) {
+    assert.equal(h.ids.has(id), false, id);
+  }
+}
+
+const styleKey = 'yt_bilingual_style_v1';
+test('没有视频、等待超时、字幕为空和页面跳转都不显示提示', async () => {
+  const missing = createHarness({noVideo: true});
+  await missing.clock.advance(21000);
+  assertNative(missing);
+  const h = createHarness();
+  assertNative(h);
+  await h.clock.advance(31000);
+  assertNative(h);
+  await h.capture('A', transcript([]));
+  assertNative(h);
+  assert.equal(h.requests.length, 0);
+  await h.capture();
+  assert.equal(h.ids.get('ytdsk-debug').parentElement, h.player);
+  await h.navigate('B');
+  assertNative(h);
+  await h.navigate(null);
+  assertNative(h);
+});
+
+test('简繁互译必须主动开启，仅转换明确标注的简繁字幕', async () => {
+  const h = createHarness();
+  await h.capture('A', transcript(['這是一個測試。']), 'zh-TW');
+  assertNative(h);
+  h.menus.find(item => item.label === '字幕样式').callback();
+  const input = h.ids.get('ytdsk-convertChinese');
+  input.checked = true;
+  input.dispatch('change');
+  await flush();
+  assert.equal(h.requests.length, 1);
+  assert.equal(h.targetText(), '谷歌译文。');
+  await h.capture('A', transcript(['中文。']), 'zh');
+  assertNative(h);
+  assert.equal(h.requests.length, 1);
+  const tw = createHarness({storage: h.storage, target: 'zh-TW'});
+  await tw.capture('A', transcript(['这是一个测试。']), 'zh-CN');
+  assert.equal(tw.requests.length, 1);
+  tw.ids.get('ytdsk-toggle').dispatch('click');
+  const toggle = tw.ids.get('ytdsk-convertChinese');
+  toggle.checked = false;
+  toggle.dispatch('change');
+  await flush();
+  assertNative(tw);
+});
+
+test('独立调整双语字号、位置及背景，预览和当前暂停画面即时更新，重载后沿用', async () => {
+  const h = createHarness();
+  await h.capture();
+  const toggle = h.ids.get('ytdsk-toggle');
+  assert.equal(toggle.parentElement, h.player);
+  toggle.dispatch('click');
+  const panel = h.ids.get('ytdsk-panel');
+  assert.equal(panel.getAttribute('role'), 'dialog');
+  const preview = panel.children.find(el => el.className === 'ytdsk-preview');
+  const overlay = h.ids.get('ytdsk-overlay');
+  assert.equal(overlay.style['--src-size'], '16px');
+  for (const [key, n] of Object.entries({target: 31, source: 20, bottom: 22, shade: 63})) {
+    const input = h.ids.get('ytdsk-' + key);
+    input.value = String(n);
+    input.dispatch('input');
+    if (key === 'target') {
+      assert.equal(overlay.style['--tgt-size'], '31px');
+      assert.equal(overlay.style['--src-size'], '16px');
+    }
+    input.dispatch('change');
+  }
+  assert.equal(preview.style['--shade'], '0.63');
+  assert.equal(overlay.style['--src-size'], '20px');
+  assert.equal(overlay.style.bottom, '22%');
+  assert.equal(h.sourceText(), 'Hello there.');
+  assert.equal(h.requests.length, 1);
+  panel.dispatch('keydown', {key: 'Escape'});
+  assert.equal(h.ids.has('ytdsk-panel'), false);
+  assert.equal(h.context.document.activeElement, h.player);
+  toggle.dispatch('keydown', {key: 'f', stopPropagation: () => assert.fail('应将全屏快捷键交给播放器')});
+  await h.clock.advance(2500);
+  assert.equal(toggle.classList.contains('ytdsk-awake'), false);
+  h.player.dispatch('pointermove');
+  assert.equal(toggle.classList.contains('ytdsk-awake'), true);
+  const reloaded = createHarness({storage: h.storage});
+  await reloaded.capture();
+  assert.equal(reloaded.requests.length, 0);
+  assert.equal(reloaded.ids.has('ytdsk-debug'), false);
+  const style = reloaded.ids.get('ytdsk-overlay').style;
+  assert.equal(style['--tgt-size'], '31px');
+  assert.equal(style['--src-size'], '20px');
+  assert.equal(style['--shade'], '0.63');
+  assert.equal(style.bottom, '22%');
+  reloaded.context.document.dispatch('keydown', {altKey: true, shiftKey: true, code: 'KeyS', preventDefault() {}});
+  const footer = reloaded.ids.get('ytdsk-panel').children.at(-1);
+  footer.children[0].dispatch('click');
+  assert.equal(style['--tgt-size'], '24px');
+  assert.equal(style['--src-size'], '16px');
+  assert.equal(reloaded.requests.length, 0);
+});
+
+test('损坏或超范围的字号设置会回退或限制到滑块范围内', async () => {
+  const storage = [[styleKey, JSON.stringify({target: 1000, source: -5, bottom: 'invalid', shade: null})]];
+  const h = createHarness({storage});
+  await h.capture();
+  const style = h.ids.get('ytdsk-overlay').style;
+  assert.equal(style['--tgt-size'], '48px');
+  assert.equal(style['--src-size'], '10px');
+  assert.equal(style.bottom, '13%');
+  assert.equal(style['--shade'], '0.48');
+});
+
+test('进度开关即时生效，关闭 CC 取消未完成的任务并清理界面，重新开启可继续', async () => {
+  const h = createHarness({respond() {}});
+  await h.capture();
+  assert.match(h.ids.get('ytdsk-debug').textContent, /翻译中/);
+  h.ids.get('ytdsk-toggle').dispatch('click');
+  const toggle = h.ids.get('ytdsk-progress');
+  toggle.checked = false;
+  toggle.dispatch('change');
+  assert.equal(h.ids.has('ytdsk-debug'), false);
+  let cc = false;
+  h.context.document.querySelector = () => ({getAttribute: () => String(cc)});
+  await h.clock.advance(500);
+  assert.equal(h.requests[0].aborted, true);
+  assertNative(h);
+  await h.capture();
+  assert.equal(h.requests.length, 1);
+  cc = true;
+  await h.clock.advance(500);
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.ids.has('ytdsk-debug'), false);
+  h.requests[1].onload({status: 200, responseText: JSON.stringify([[['译文。']]])});
+  await flush();
+  assert.equal(h.targetText(), '译文。');
+  assert.equal(h.ids.has('ytdsk-debug'), false);
+});
+
+test('GPT-6.3 Astra 不会复用旧模型的译文', async () => {
+  const source = require('node:fs').readFileSync(require.resolve('../youtube-bilingual-subs.user.js'), 'utf8');
+  const old = createHarness({source: source.replace('gpt-6.3-astra', 'gpt-6.2-astra'),
+    engine: 'openai', storage: [['openai_api_key', 'mock-openai']], respond: r => answerGPT(r, '[1] 旧版。')});
+  await old.capture();
+  assert.equal(old.targetText(), '旧版。');
+  const current = createHarness({storage: old.storage, respond: r => answerGPT(r, '[1] 新版。')});
+  await current.capture();
+  assert.equal(JSON.parse(current.requests[0].data).model, 'gpt-6.3-astra');
+  assert.equal(current.targetText(), '新版。');
+  assert.equal(current.caches().length, 2);
+});
