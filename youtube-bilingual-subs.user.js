@@ -5,7 +5,7 @@
 // @name:zh-TW   YouTube 雙語字幕（GPT / DeepSeek / Google）
 // @name:en      YouTube Bilingual Subtitles (GPT / DeepSeek / Google)
 // @namespace    https://github.com/wzy102720/youtube-ai-subtitle
-// @version      0.12.8
+// @version      0.12.9
 // @updateURL    https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @downloadURL  https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js
 // @description  拦截 YouTube 字幕并翻译到目标语言，按时间轴叠加双语字幕，支持 DeepSeek、GPT（OpenAI）和 Google 翻译
@@ -957,7 +957,8 @@
       if (!m) throw incompleteError('invalid line');
       const i = positions.get(m[1]);
       if (i === undefined || out[i]) throw incompleteError('invalid subtitle ID');
-      out[i] = m[2].trim();
+      out[i] = speechOnly(m[2].trim());
+      if (!out[i]) throw incompleteError('missing speech');
     }
     // 有效编号的部分结果可先保留；只对缺失行重试，绝不作为完整成功缓存。
     return out;
@@ -975,8 +976,9 @@
     for (const seg of (Array.isArray(data?.[0]) ? data[0] : [])) {
       if (Array.isArray(seg) && typeof seg[0] === 'string') out += seg[0];
     }
-    if (!out.trim()) throw requestError(T.err_incomplete);
-    return out.trim();
+    const translation = speechOnly(out.trim());
+    if (!translation) throw requestError(T.err_incomplete);
+    return translation;
   }
 
   // 编号包含轨道、视频、句子和重试轮次，同样是 12 行的其他回复也不能串用。
@@ -1004,6 +1006,9 @@
   }
 
   function checkSavedBatches(list, task) {
+    for (const cue of list) {
+      if (typeof cue.tgt === 'string') cue.tgt = speechOnly(cue.tgt.trim());
+    }
     for (let i = 0; i < list.length; i += CFG.batchSize) {
       const group = list.slice(i, i + CFG.batchSize);
       if (suspectBatch(group, group.map(cue => cue.tgt), task)) {
@@ -1098,6 +1103,90 @@
   const HOLD_GAP_S = 1.5;
   const BRIDGE_GAP_S = 0.35;  // 仅填平连续台词间的小间隙，不把台词拖进静音。
 
+  // 只在字幕提示的符号中识别音效，不能直接按单词删除口语中的 music 等内容。
+  const annotation = /[\[［【(（][^\[\]［］【】()（）\r]{1,90}[\]］】)）]|[♪♫♬🎵🎶]+\uFE0F?/gu;
+  const sounds = [
+    /\b(?:music|song|melody|bgm|instrumental|piano|guitar|drums?)(?:\s+(?:playing|plays|continues|swells|intensifies|starts|stops|fades?|in|out|softly|in the background|ends))*$/i,
+    /\b(?:applause|applaud(?:s|ing)?|clap(?:s|ping)?|laugh(?:s|ter|ing)?|chuckl(?:es?|ing)|giggl(?:es?|ing)|cheer(?:s|ing)?|boo(?:s|ing)|whistl(?:es?|ing)|sigh(?:s|ing)?|gasps?|sobs?|sniffs?|sneezes?|cough(?:s|ing)?|breathes?|breathing|inhales?|exhales?|crying|screams?|murmurs?|chatter|mumbling|whispering|singing|humming|scoffs?|groans?|yawns?|panting)\b/i,
+    /\b(?:silence|inaudible|unintelligible|indistinct|crosstalk|noise|sfx|sound effects?|beeps?|bleeps?|buzzing|footsteps|knocking|bangs?|ringing|rustling|thunder|whoosh(?:ing)?|whirring|creaking|clicks?|siren|explosion|barks?|barking|meows?|chirping|shatters?|shattering|slams?|splash(?:ing)?|ding|smacks?|roaring|rumbling)\b/i,
+    /^(?:static|foreign|sound|[_*]{2,})$|^(?:sounds? of |speaks? in |speaking |in (?:a |an )?\w+ (?:voice|accent)|clears? (?:his |her |their )?throat|(?:door|phone|bell|engine|alarm|crowd|audience|water|wind|rain|birds?)\b)/i,
+    /\b(?:música|aplausos|risas|musique|applaudissements|musik)\b/i,
+    /音[乐樂]|配[乐樂]|音效|[声聲]效|掌[声聲]|鼓掌|笑[声聲]|[欢歡]呼|喝[采彩]|[叹嘆]息|[叹嘆][气氣]|咳嗽|清嗓|哭泣|[啜抽]泣|喘息|呼吸|旁人[议議][论論]|[静靜]默|沉默|[无無][声聲]|听不清|聽不清|[杂雜]音|[噪杂雜][声聲]|[声聲]音[模不]|[声聲]$|^笑$|拍手|音楽|음악|웃음|박수/,
+  ];
+  const speaker = /^(?:narrator|voice[ -]?over|host|interviewer|interviewee|announcer|reporter|(?:male |female )?(?:speaker|voice|man|woman|child|boy|girl)\s*\d*|旁白|画外音|畫外音|主持人|解[说說][员員]?|[讲講演][者员員]|[男女][声聲]|[说說][话話]人\s*\d*)$/i;
+  const turn = '\uE000'; // 等长占位保留换人边界，分句时移除。
+  const speakerPrefix = /^\s*(?:(?:\uE000\s*[:：]?|>>|»)\s*)+/;
+  const markTurn = raw => turn + ' '.repeat(raw.length - 1);
+  function maskDirections(text) {
+    const labeled = text.replace(/^([^\n:：]{1,32})[:：]/gm, (raw, name) =>
+      speaker.test(name.replace(/^\s*>>/, '').trim()) ? markTurn(raw) : raw);
+    return labeled.replace(annotation, (raw, at) => {
+      const gap = ' '.repeat(raw.length);
+      if (/^[♪♫♬🎵🎶]/u.test(raw)) return gap;
+      const tag = raw.slice(1, -1).trim().replace(/\s+/g, ' ').replace(/[.:：…]+$/, '');
+      const square = /^[\[［【]/.test(raw);
+      if (speaker.test(tag) || (square && /^\s*[:：]/.test(text.slice(at + raw.length, at + raw.length + 3)) &&
+          /^[\p{L}][\p{L} .'-]{0,30}$/u.test(tag))) return markTurn(raw);
+      // 括号也可表示说话人自己的补充说明或术语。
+      if (/^(?:i|you|he|she|we|they|it|this|that|my|your|our)\b/i.test(tag) ||
+          /^(?:我|你|他|她|这|這)/.test(tag)) return raw;
+      return sounds.some(pattern => pattern.test(tag)) ? gap : raw;
+    });
+  }
+  function tidyGap(text) {
+    return text.replace(/\s+/g, ' ').trim().replace(/ ([,.:;!?。，！？、；：’”])/g, '$1')
+      .replace(/([\u3400-\u9fff]) (?=[\u3400-\u9fff])/g, '$1');
+  }
+  function speechOnly(text) {
+    const masked = maskDirections(text);
+    const stripped = masked.replace(/\uE000\s*[:：]?|(?:^|\s)(?:>>|»)(?=\s|$)/g, ' ');
+    if (stripped === text) return text;
+    const clean = tidyGap(stripped);
+    return /^[,.?!。！？，…]*$/.test(clean) ? '' : clean;
+  }
+
+  // 先按原始词时间确定边界，再删提示。等长空格让跨多个词的 [ music ] 也能正确定位。
+  function blocksToCues(blocks, english) {
+    const atoms = dedupBlocks(blocks).flatMap(b => blockToAtoms(b, english))
+      .filter(a => Number.isFinite(a.startMs) && Number.isFinite(a.endMs) && a.endMs >= a.startMs)
+      .sort((a, b) => a.startMs - b.startMs);
+    const masked = maskDirections(atoms.map(a => a.text).join('\n'));
+    const speech = [], muted = [];
+    let offset = 0, newSpeaker = false;
+    for (const atom of atoms) {
+      const slice = masked.slice(offset, offset + atom.text.length);
+      offset += atom.text.length + 1;
+      const previous = speech[speech.length - 1];
+      const last = muted[muted.length - 1];
+      const tagged = slice !== atom.text;
+      if (tagged || speakerPrefix.test(slice)) {
+        const clean = tidyGap(slice.replace(speakerPrefix, '').replace(/\uE000\s*[:：]?/g, ' >> '));
+        if (speakerPrefix.test(slice) && (clean || !tagged || slice.includes(turn))) newSpeaker = true;
+        if (!clean || /^[,.?!。！？，…]+$/.test(clean)) {
+          if (previous && previous.startMs < atom.startMs && previous.endMs <= atom.endMs) {
+            previous.endMs = Math.min(previous.endMs, atom.startMs);
+          }
+          if (clean && previous && atom.startMs - previous.endMs <= HOLD_GAP_S * 1000 &&
+              !/[.?!。！？]$/.test(previous.text)) previous.text = previous.text.trimEnd() + clean;
+          const start = atom.startMs / 1000, end = atom.endMs / 1000;
+          if (last && start <= last.end) last.end = Math.max(last.end, end);
+          else muted.push({start, end});
+          continue;
+        }
+        atom.text = clean;
+      }
+      if (last && last.end > atom.startMs / 1000) last.end = atom.startMs / 1000;
+      // 允许短提示打断的半句话接上，但不跨越额外的长静音。
+      if (last && previous && last.start >= previous.endMs / 1000 &&
+          last.start - previous.endMs / 1000 <= BRIDGE_GAP_S &&
+          atom.startMs / 1000 - last.end <= BRIDGE_GAP_S) atom.afterHint = true;
+      atom.newSpeaker = newSpeaker;
+      newSpeaker = false;
+      speech.push(atom);
+    }
+    return {lines: english ? englishAtomsToCues(speech) : chunkAtomsToCues(speech), muted};
+  }
+
   function englishSentenceEnd(word, next) {
     const text = word.replace(/["'”’）)\]]+$/g, '');
     if (/[!?。！？]$/.test(text)) return true;
@@ -1112,10 +1201,8 @@
     return true;
   }
 
-  function englishAtomsToCues(atoms) {
+  function englishAtomsToCues(ordered) {
     const words = [];
-    const ordered = atoms.filter(atom => Number.isFinite(atom.startMs) && Number.isFinite(atom.endMs) &&
-      atom.endMs >= atom.startMs).sort((a, b) => a.startMs - b.startMs);
     for (let i = 0; i < ordered.length; i++) {
       const atom = ordered[i];
       const text = atom.text.trim();
@@ -1124,7 +1211,9 @@
       const duration = endMs - atom.startMs;
       // 有词级时间戳时保持原始边界；只有整段时间时，段内按字符位置估算。
       for (const match of text.matchAll(/\S+/g)) {
-        words.push({text: match[0], timed: atom.timed, startMs: atom.startMs + duration * match.index / text.length,
+        words.push({text: match[0], timed: atom.timed, newSpeaker: atom.newSpeaker && match.index === 0,
+          afterHint: atom.afterHint && match.index === 0,
+          startMs: atom.startMs + duration * match.index / text.length,
           endMs: match.index + match[0].length === text.length ? endMs :
             atom.startMs + duration * (match.index + match[0].length) / text.length});
       }
@@ -1168,14 +1257,20 @@
     let sentence = [], previousEnd = 0;
     for (let i = 0; i < words.length; i++) {
       const word = words[i];
-      const newSpeaker = /^(?:>>|»|—$)/.test(word.text);
-      const nonSpeech = /^\[(?:music|applause|laughter|silence|cheering)\]$/i.test(word.text);
-      if (sentence.length && (newSpeaker || nonSpeech || word.startMs - previousEnd > HOLD_GAP_S * 1000)) {
+      const newSpeaker = word.newSpeaker || /^(?:>>|»|—$)/.test(word.text);
+      const continuation = word.afterHint && (/^[a-z]/.test(word.text) ||
+        /(?:[,;:]|^(?:the|and|or|but|because|that|to|of|if|when|with|for))$/i.test(words[i - 1]?.text));
+      const gap = continuation ? 3000 : HOLD_GAP_S * 1000;
+      if (sentence.length && (newSpeaker || word.startMs - previousEnd > gap)) {
         flushSentence(sentence); sentence = [];
+      }
+      if (newSpeaker) {
+        word.text = word.text.replace(/^(?:>>|»)/, '');
+        if (!word.text) continue;
       }
       sentence.push(word);
       previousEnd = sentence.length === 1 ? word.endMs : Math.max(previousEnd, word.endMs);
-      if (nonSpeech || englishSentenceEnd(word.text, words[i + 1]?.text)) {
+      if (englishSentenceEnd(word.text, words[i + 1]?.text)) {
         flushSentence(sentence); sentence = [];
       }
     }
@@ -1199,23 +1294,21 @@
     return parts;
   }
 
-  function chunkAtomsToCues(atoms) {
+  function chunkAtomsToCues(ordered) {
     const out = [];
     let buf = [];
     let bufStartMs = 0;
     const flush = (endMs) => {
       if (!buf.length) return;
-      const text = buf.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim();
+      const text = speechOnly(buf.map(s => s.text).join(' ').replace(/\s+/g, ' ').trim());
       if (text) out.push({ start: bufStartMs / 1000, end: endMs / 1000, src: text, tgt: '' });
       buf = [];
     };
-    const ordered = atoms.slice().sort((a, b) => a.startMs - b.startMs);
     for (const s of ordered) {
-      if (!Number.isFinite(s.startMs) || !Number.isFinite(s.endMs) || s.endMs < s.startMs) continue;
       // 在加入下一段之前检查静音和长度，避免把后面的台词提前塞进上一句。
       if (buf.length) {
         const previousEnd = Math.max(...buf.map(atom => atom.endMs));
-        if (s.startMs - previousEnd > HOLD_GAP_S * 1000 || s.endMs - bufStartMs > MAX_CHUNK_MS) {
+        if (s.newSpeaker || s.startMs - previousEnd > HOLD_GAP_S * 1000 || s.endMs - bufStartMs > MAX_CHUNK_MS) {
           flush(previousEnd);
         }
       }
@@ -1268,7 +1361,7 @@
         const next = i + 1 < b.atoms.length ? b.atoms[i + 1] : null;
         let endMs = Math.min(a.endMs ?? b.endMs, next ? next.startMs : b.endMs);
         // 词级字幕会把前一个词的显示时间一直拉到下一个词，长停顿需要单独处理。
-        if (english && a.timed && next && next.startMs - a.startMs > 2200 && !/\s/.test(a.text.trim())) {
+        if (english && a.timed && next && next.startMs - a.startMs > 2200 && !/\s/.test(a.text.trim()) && speechOnly(a.text.trim())) {
           endMs = Math.min(endMs, a.startMs + 650);
         }
         out.push({startMs: a.startMs, endMs, text: a.text, timed: a.timed});
@@ -1334,10 +1427,7 @@
     }
     if (cur) blocks.push(cur);
 
-    const merged = dedupBlocks(blocks);
-    const atoms = [];
-    for (const b of merged) atoms.push(...blockToAtoms(b, english));
-    return english ? englishAtomsToCues(atoms) : chunkAtomsToCues(atoms);
+    return blocksToCues(blocks, english);
   }
 
   function parseXmlEvents(xml, english) {
@@ -1365,17 +1455,14 @@
       blocks.push({startMs, endMs: startMs + dur, text, atoms});
     }
 
-    const merged = dedupBlocks(blocks);
-    const atoms = [];
-    for (const b of merged) atoms.push(...blockToAtoms(b, english));
-    return english ? englishAtomsToCues(atoms) : chunkAtomsToCues(atoms);
+    return blocksToCues(blocks, english);
   }
 
   function parseBody(body, srcLang) {
     const t = body.trim();
     if (t[0] === '{') return parseJsonEvents(JSON.parse(t), isEnglish(srcLang));
     if (t[0] === '<') return parseXmlEvents(t, isEnglish(srcLang));
-    return [];
+    return {lines: [], muted: []};
   }
 
   // ============ 渲染 ============
@@ -1541,7 +1628,7 @@
       nativeCaptionHost = captionHost;
       if (notice && captionHost) captionHost.appendChild(notice);
     }
-    mountControls(captionHost);
+    if (activeTask?.status !== 'hints-only') mountControls(captionHost);
     if (overlay && overlay.parentElement === target) return;
     overlay?.remove();
     overlay = document.createElement('div');
@@ -1578,10 +1665,19 @@
     overlay = tgtEl = srcEl = videoEl = null;
     cues = [];
   }
+  function lastStarted(list, t) {
+    let lo = 0, hi = list.length - 1, idx = -1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (list[mid].start <= t) { idx = mid; lo = mid + 1; }
+      else hi = mid - 1;
+    }
+    return idx;
+  }
   function renderCurrentCue() {
     if (activeTask && !isCurrent(activeTask)) { resetDisplay(); return; }
     if (!tgtEl || !srcEl) return;
-    if (!videoEl || !cues.length || videoEl.seeking || !Number.isFinite(videoEl.currentTime) ||
+    if (!videoEl || videoEl.seeking || !Number.isFinite(videoEl.currentTime) ||
         nativeCaptionHost?.classList.contains('ad-showing') || nativeCaptionHost?.classList.contains('ad-interrupting')) {
       tgtEl.textContent = ''; srcEl.textContent = '';
       setOverlayActive(false);
@@ -1590,24 +1686,23 @@
     const t = videoEl.currentTime;
     // 找到 start <= t 的最大 idx —— 即"最近开始的那条 cue"。
     // 滚动字幕 / 内容真正重叠 时这能让最新版本胜出，避免被旧版本覆盖显示。
-    let lo = 0, hi = cues.length - 1, idx = -1;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (cues[mid].start <= t) { idx = mid; lo = mid + 1; }
-      else hi = mid - 1;
-    }
+    const idx = lastStarted(cues, t);
+    // 独立音效期间也要遮住原生 CC，否则双语字幕刚消失，[Music] 又会从底下透出。
+    const muted = activeTask?.muted;
+    const hint = muted?.length && muted[lastStarted(muted, t)];
+    const hideHint = !!hint && t < hint.end;
     let show = -1;
     if (idx !== -1) {
       const cue = cues[idx];
       const nextStart = idx + 1 < cues.length ? cues[idx + 1].start : Infinity;
-      if (t < cue.end || (nextStart - cue.end <= BRIDGE_GAP_S && t < nextStart)) show = idx;
+      if (t < cue.end || (!hideHint && nextStart - cue.end <= BRIDGE_GAP_S && t < nextStart)) show = idx;
     }
     // 同一句的译文也会异步变化；逐项比较文本，暂停时同样立即更新。
     const targetText = show === -1 ? '' : cues[show].tgt || '';
     const sourceText = show === -1 ? '' : cues[show].src || '';
     if (tgtEl.textContent !== targetText) tgtEl.textContent = targetText;
     if (srcEl.textContent !== sourceText) srcEl.textContent = sourceText;
-    setOverlayActive(Boolean(targetText || sourceText));
+    setOverlayActive(Boolean(targetText || sourceText) || hideHint);
     return show;
   }
   function tick() {
@@ -1648,15 +1743,26 @@
   }
   const sameSourceCue = (cue, expected) => cue && cue.src === expected.src &&
     cue.start === expected.start && cue.end === expected.end && typeof cue.tgt === 'string';
+  // 清理提示后行号可能变化。只复用原文和起止时间都相同的译文，不拼接旧半句。
+  function restoreMatchingCues(saved, list) {
+    const key = cue => JSON.stringify([cue.start, cue.end, cue.src]);
+    const previous = new Map(saved.filter(cue => cue && typeof cue.tgt === 'string' && cue.tgt)
+      .map(cue => [key(cue), cue]));
+    for (const cue of list) {
+      const match = previous.get(key(cue));
+      if (!cue.tgt && sameSourceCue(match, cue)) cue.tgt = match.tgt;
+    }
+  }
   function readProgress(task, captured, list) {
     try {
       const data = JSON.parse(GM_getValue(progressKeyFor(task, captured), ''));
       if (data?.v === CFG.cacheVersion && data.complete === false && data.videoId === task.id &&
           JSON.stringify(data.identity) === JSON.stringify(cacheIdentity(task, captured)) &&
-          Array.isArray(data.cues) && data.cues.length === list.length &&
-          data.cues.every((cue, i) => sameSourceCue(cue, list[i]))) {
+          Array.isArray(data.cues) && (
+            (data.cues.length === list.length && data.cues.every((cue, i) => sameSourceCue(cue, list[i]))) ||
+            data.cues.some(cue => typeof cue?.src === 'string' && speechOnly(cue.src) !== cue.src))) {
         checkSavedBatches(data.cues, task);
-        for (let i = 0; i < list.length; i++) if (!list[i].tgt) list[i].tgt = data.cues[i].tgt.trim();
+        restoreMatchingCues(data.cues, list);
       }
     } catch (_) {}
     if (isEnglish(captured.srcLang)) {
@@ -1669,13 +1775,7 @@
               JSON.stringify(data.identity) !== JSON.stringify(cacheIdentity(task, captured, true)) ||
               !Array.isArray(data.cues) || (complete && !completeCues(data.cues))) continue;
           checkSavedBatches(data.cues, task);
-          const sourceKey = cue => JSON.stringify([cue.start, cue.end, cue.src]);
-          const previous = new Map(data.cues.filter(cue => cue && typeof cue.tgt === 'string' && cue.tgt.trim())
-            .map(cue => [sourceKey(cue), cue]));
-          for (const cue of list) {
-            const saved = previous.get(sourceKey(cue));
-            if (!cue.tgt && saved && sameSourceCue(saved, cue)) cue.tgt = saved.tgt.trim();
-          }
+          restoreMatchingCues(data.cues, list);
         } catch (_) {}
       }
     }
@@ -1702,10 +1802,7 @@
         if (data.cues.length === list.length && data.cues.every((cue, i) => cue.tgt.trim() && sameSourceCue(cue, list[i]))) {
           return data.cues;
         }
-        // 先按旧时间轴检查整批，再按原文与时间匹配。分句变化不能使其余缓存失效。
-        const key = cue => JSON.stringify([cue.start, cue.end, cue.src]);
-        const previous = new Map(data.cues.map(cue => [key(cue), cue.tgt]));
-        for (const cue of list) cue.tgt = previous.get(key(cue)) || '';
+        restoreMatchingCues(data.cues, list);
       }
     } catch (_) {}
     return null;
@@ -1752,11 +1849,14 @@
       task.signature = captured.signature;
       const { body, srcLang } = captured;
       if (skipTranslation(srcLang, task.target)) { task.status = 'native'; return; }
-      const parsed = parseBody(body, srcLang);
-      if (!parsed.length) { task.status = 'native'; return; }
+      const {lines: parsed, muted} = parseBody(body, srcLang);
+      if (!parsed.length && !muted.length) { task.status = 'native'; return; }
+      task.muted = muted;
+      if (!parsed.length) task.status = 'hints-only';
       videoEl = findMainVideo() || currentVideo;
       injectStyle();
       ensureOverlay();
+      if (!parsed.length) { startTick(); return; }
       task.captured = captured;
       const cached = readCache(task, captured, parsed);
       if (cached) {
@@ -1771,6 +1871,11 @@
       const restored = readProgress(task, captured, taskCues);
       cues = taskCues;
       startTick();
+      if (restored === taskCues.length) {
+        writeCache(task, captured, taskCues);
+        task.status = 'complete';
+        return;
+      }
       task.status = pagePaused() ? 'paused' : 'translating';
       showProgress(restored, taskCues.length);
       await translateCues(taskCues, task, (done, total) => {

@@ -235,12 +235,12 @@ test('JSON3 缺少时间的标点紧跟前词，单词偏移和长静音不丢�
   assert.equal(h.sourceText(), 'Now go!');
 });
 
-test('无句号的对话换人和音效标记不并入上一个人的台词', async () => {
+test('无句号的对话换人保留分界，不再显示换人符号或音乐提示', async () => {
   const h = createHarness({engine: 'deepseek'});
   const body = transcript(['Is this ready', '>> Almost', '[Music]', 'We are back.'],
     {starts: [0, 2000, 4000, 6000], durations: [2000, 2000, 2000, 2000]});
   await h.capture('A', body, 'en', asr);
-  assert.deepEqual(savedCues(h).map(c => c.src), ['Is this ready', '>> Almost', '[Music]', 'We are back.']);
+  assert.deepEqual(savedCues(h).map(c => c.src), ['Is this ready', 'Almost', 'We are back.']);
 });
 
 test('词级长句按分句就近切开，逐词时间不提前，也不重复或丢词', async () => {
@@ -274,4 +274,171 @@ test('SRV3 时间优先使用词级偏移，旧式 XML 缺少时长时不会停�
     assert.equal(cues[1].end, timed ? 8.5 : 4);
     if (timed) assert.equal(cues[1].start, 3.5);
   }
+});
+
+test('音乐、笑声和掌声打断同一句时只翻译完整台词，句末仍独立断句', async () => {
+  const h = createHarness({engine: 'deepseek', respond: respondAll});
+  const parts = ['When you', '[music]', 'open [Laughter] the app,', '(applause)', 'you see this.', '【背景音乐】', 'Next example!'];
+  await h.capture('A', transcript(parts, {starts: [0, 1000, 3000, 4000, 4400, 6000, 6200],
+    durations: [1000, 2000, 1000, 400, 1600, 200, 800]}), 'en', asr);
+  assert.equal(input(h.requests[0]), '[1] When you open the app, you see this.\n[2] Next example!');
+  assert.deepEqual(savedCues(h).map(c => [c.start, c.end]), [[0, 6], [6.2, 7]]);
+  await h.frame(2);
+  assert.equal(h.sourceText(), 'When you open the app, you see this.');
+  await h.frame(6.1);
+  assert.equal(h.sourceText(), '');
+  assert.equal(h.targetText(), '');
+  assert.equal(h.nativeHidden(), true);
+  await h.frame(6.2);
+  assert.equal(h.sourceText(), 'Next example!');
+  await h.frame(7);
+  assert.equal(h.nativeHidden(), false);
+});
+
+test('保留自然说出的 music、括号补充、代码下标和音符里的歌词，去掉描述性的音效', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  const parts = ['[Narrator] I love music (I love music) and laughter.', '♪ Keep the words. ♫',
+    'Read items[0] and (AI).', 'Wait[door slams], is that [crowd cheering] you?', 'Hello [inaudible] there!'];
+  await h.capture('A', transcript(parts), 'en', asr);
+  assert.deepEqual(savedCues(h).map(c => c.src), ['I love music (I love music) and laughter.', 'Keep the words.',
+    'Read items[0] and (AI).', 'Wait, is that you?', 'Hello there!']);
+});
+
+test('提示独占整个轨道时不发请求、不显示进度，离开或切轨后恢复', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  const parts = ['[Music]', '♪ ♫', '[Applause]', '(laughter)', '[audience cheering]', '（叹气）', '【音效】',
+    '[Silence]', '[sighs]', '[door opens]', '[clears throat]', '[bell ringing]', '[coughs]', '[breathing]'];
+  await h.capture('A', transcript(parts), 'en', asr);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.caches().length, 0);
+  assert.equal(h.ids.has('ytdsk-debug'), false);
+  assert.equal(h.ids.has('ytdsk-toggle'), false);
+  await h.frame(19);
+  assert.equal(h.nativeHidden(), true);
+  h.player.classList.add('ad-showing');
+  await h.frame(19);
+  assert.equal(h.nativeHidden(), false);
+  h.player.classList.remove('ad-showing');
+  await h.frame(1);
+  assert.equal(h.nativeHidden(), true);
+  await h.frame(5.5);
+  assert.equal(h.nativeHidden(), false);
+  await h.capture('A', transcript(['继续保留中文原生字幕。']), 'zh-Hans');
+  assert.equal(h.nativeHidden(), false);
+  assert.equal(h.requests.length, 0);
+});
+
+test('不跨长间奏合句，不吞换人后的台词，回退与快进不会让原生提示重现', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  await h.capture('A', transcript(['[Host] Can you', '[Man]', 'almost', '[applause]', 'finish it',
+    '[instrumental music]', 'next scene.', '[Music]'], {
+    starts: [0, 1000, 1100, 1600, 1900, 3000, 12000, 13000],
+    durations: [1000, 100, 500, 300, 1100, 9000, 1000, 3000],
+  }), 'en', asr);
+  assert.deepEqual(savedCues(h).map(c => [c.src, c.start, c.end]),
+    [['Can you', 0, 1], ['almost finish it', 1.1, 3], ['next scene.', 12, 13]]);
+  for (const t of [8, 14, 4, 1.05]) {
+    await h.frame(t);
+    assert.equal(h.targetText(), '');
+    assert.equal(h.sourceText(), '');
+    assert.equal(h.nativeHidden(), true);
+  }
+  await h.frame(12);
+  assert.equal(h.sourceText(), 'next scene.');
+  await h.navigate(null);
+  assert.equal(h.nativeHidden(), false);
+});
+
+test('词级标签横跨多段并带标点，句号保留在原句，起止时间仍按词计算', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  const parts = ['[music]', ' Start', ' [background', ' music]', ' here', ' [laughs]', '.', ' Next!'];
+  const body = JSON.stringify({events: [{tStartMs: 1000, dDurationMs: 4000,
+    segs: parts.map((utf8, i) => ({utf8, tOffsetMs: i * 500}))}]});
+  await h.capture('A', body, 'en', asr);
+  assert.deepEqual(savedCues(h).map(c => [c.src, c.start, c.end]), [['Start here.', 1.5, 3.5], ['Next!', 4.5, 5]]);
+  await h.frame(1.1);
+  assert.equal(h.nativeHidden(), true);
+  assert.equal(h.sourceText(), '');
+});
+
+test('XML 和 SRV3 清除提示，保留正常语言和说话者分界', async () => {
+  for (const timed of [true, false]) {
+    const h = createHarness({engine: 'deepseek'});
+    const seq = ['Try', ' [applause]', ' this.', ' [Speaker 2] Okay.'];
+    const event = {textContent: seq.join(''), getAttribute: key => (timed ? {t:'0', d:'4000'} : {start:'0', dur:'4'})[key] ?? null,
+      querySelectorAll: () => seq.map((textContent, i) => ({textContent, getAttribute: () => String(i * 1000)}))};
+    h.context.DOMParser = class {
+      parseFromString() { return {querySelectorAll: q => q === (timed ? 'p' : 'text') ? [event] : []}; }
+    };
+    await h.capture('A', '<transcript></transcript>', 'en', {fmt: timed ? 'srv3' : 'srv1'});
+    assert.deepEqual(savedCues(h).map(c => c.src), ['Try this.', 'Okay.']);
+  }
+});
+
+for (const complete of [true, false]) {
+  test('去掉音效后复用旧' + (complete ? '完整缓存' : '未完成进度') + '的正常译文，只补译被切开的句子', async () => {
+    const body = transcript(['Stay.', 'You can', '[music]', 'do it.', 'Try again.'],
+      {starts:[0,1000,2000,2500,3000],durations:[1000,1000,500,500,1000]});
+    const seed = createHarness({engine:'deepseek'});
+    await seed.capture('A', body);
+    const [key, value] = seed.caches()[0];
+    const data = JSON.parse(value);
+    data.complete = complete;
+    data.cues = [
+      {start:0,end:1,src:'Stay.',tgt:'留下。[音乐]'},
+      {start:1,end:2,src:'You can',tgt:'你能'},
+      {start:2,end:2.5,src:'[music]',tgt:'[音乐]'},
+      {start:2.5,end:3,src:'do it.',tgt:complete ? '做到。' : ''},
+      {start:3,end:4,src:'Try again.',tgt:'再试。'},
+    ];
+    const storage = [[complete ? key : key.replace('yt-trans-', 'yt-progress-'), JSON.stringify(data)]];
+    const h = createHarness({engine:'deepseek', storage, respond: r => answerDeepSeek(r, '[1] 你能【掌声】做到。')});
+    await h.capture('A', body);
+    assert.equal(input(h.requests[0]), '[1] You can do it.');
+    assert.doesNotMatch(h.requests[0].data, /\[music\]/i);
+    assert.deepEqual(savedCues(h).map(c => c.tgt), ['留下。', '你能做到。', '再试。']);
+    const reload = createHarness({storage:h.storage});
+    await reload.capture('A', body);
+    assert.equal(reload.requests.length, 0);
+  });
+}
+
+test('只有音效行被移除，前后完整句可直接复用，不多发请求和进度提示', async () => {
+  const body = transcript(['Before.', '[Music]', 'After.']);
+  const seed = createHarness({engine:'deepseek'});
+  await seed.capture('A', body);
+  const [key, value] = seed.caches()[0];
+  const data = JSON.parse(value);
+  data.cues.splice(1, 0, {start:6, end:11, src:'[Music]', tgt:'[音乐]'});
+  const h = createHarness({engine:'deepseek', storage:[[key,JSON.stringify(data)]]});
+  await h.capture('A', body);
+  assert.equal(h.requests.length, 0);
+  assert.equal(h.ids.has('ytdsk-debug'), false);
+  assert.deepEqual(savedCues(h).map(c => c.src), ['Before.', 'After.']);
+});
+
+test('非英语轨道与 Google 翻译也不会发送提示，实际说出的内容保留', async () => {
+  const h = createHarness();
+  await h.capture('A', transcript(['[Música]', 'Habla [risas] claro.', '[Aplausos]']), 'es');
+  assert.equal(h.requests.length, 1);
+  assert.equal(new URL(h.requests[0].url).searchParams.get('q'), 'Habla claro.');
+});
+
+test('英文角色前缀、环境音、消音符号和单词说明分别处理', async () => {
+  const h = createHarness({engine:'deepseek'});
+  const parts = ['Speaker 1: Look here', '[dog barking]', '[glass shatters]', 'NARRATOR: It is about (music theory).',
+    '[__]', '[whirring]', '[humming]', 'Music is a word.', '[旁白] Go!'];
+  await h.capture('A', transcript(parts), 'en', asr);
+  assert.equal(input(h.requests[0]), '[1] Look here\n[2] It is about (music theory).\n[3] Music is a word.\n[4] Go!');
+});
+
+test('词级长音乐提示的原生字幕整个区间都隐藏，不能被当作一个短词截断', async () => {
+  const h = createHarness({engine:'deepseek'});
+  const body = JSON.stringify({events:[{tStartMs:0, dDurationMs:11000,
+    segs:[{utf8:'Now.'}, {utf8:' [music]',tOffsetMs:1000}, {utf8:' Next.',tOffsetMs:9500}]}]});
+  await h.capture('A',body,'en',asr);
+  assert.deepEqual(savedCues(h).map(c=>[c.start, c.end, c.src]), [[0,1,'Now.'],[9.5,11,'Next.']]);
+  await h.frame(7);
+  assert.equal(h.sourceText(),'');
+  assert.equal(h.nativeHidden(),true);
 });
