@@ -86,7 +86,7 @@ test('完整句子不会被 DeepSeek 的十二条批次边界拆开', async () =
 });
 
 test('没有标点的长语流有长度上限，拆分处提供相邻原文上下文', async () => {
-  const h = createHarness({engine: 'deepseek'});
+  const h = createHarness({engine: 'deepseek', respond: respondAll});
   const words = Array.from({length: 100}, (_, i) => `word${i}`);
   const body = JSON.stringify({events: [{tStartMs: 0, dDurationMs: 50000,
     segs: words.map((text, i) => ({utf8: (i ? ' ' : '') + text, tOffsetMs: i * 500}))}]});
@@ -218,3 +218,60 @@ for (const srv3 of [true, false]) {
     assert.deepEqual(savedCues(h).map(c => [c.start, c.end]), [[0, 4]]);
   });
 }
+
+test('JSON3 缺少时间的标点紧跟前词，单词偏移和长静音不丢失', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  const body = JSON.stringify({events: [
+    {tStartMs: 1000, dDurationMs: 8000, segs: [
+      {utf8: 'Don', tOffsetMs: 300}, {utf8: '’t'}, {utf8: ' stop', tOffsetMs: 800},
+      {utf8: '.'}, {utf8: ' Now', tOffsetMs: 5000}, {utf8: ' go!', tOffsetMs: 5600}]},
+    {tStartMs: 10000, dDurationMs: 2500, segs: [{utf8: 'Again!', tOffsetMs: 400}]},
+  ]});
+  await h.capture('A', body, 'en', asr);
+  assert.deepEqual(savedCues(h).map(c => [c.start, c.src]), [[1.3, 'Don’t stop.'], [6, 'Now go!'], [10.4, 'Again!']]);
+  await h.frame(4.5);
+  assert.equal(h.sourceText(), '');
+  await h.frame(6.1);
+  assert.equal(h.sourceText(), 'Now go!');
+});
+
+test('无句号的对话换人和音效标记不并入上一个人的台词', async () => {
+  const h = createHarness({engine: 'deepseek'});
+  const body = transcript(['Is this ready', '>> Almost', '[Music]', 'We are back.'],
+    {starts: [0, 2000, 4000, 6000], durations: [2000, 2000, 2000, 2000]});
+  await h.capture('A', body, 'en', asr);
+  assert.deepEqual(savedCues(h).map(c => c.src), ['Is this ready', '>> Almost', '[Music]', 'We are back.']);
+});
+
+test('词级长句按分句就近切开，逐词时间不提前，也不重复或丢词', async () => {
+  const h = createHarness({engine: 'deepseek', respond: respondAll});
+  const words = 'We can build the first part in this room, then we can take the whole project over to the studio to finish it.'.split(' ');
+  const body = JSON.stringify({events: [{tStartMs: 2000, dDurationMs: words.length * 700,
+    segs: words.map((text, i) => ({utf8: ' ' + text, tOffsetMs: i * 700}))}]});
+  await h.capture('A', body, 'en', asr);
+  const cues = savedCues(h);
+  assert.equal(cues.map(c => c.src).join(' '), words.join(' '));
+  assert.ok(cues.every(c => c.end - c.start <= 12));
+  assert.equal(cues[1].start, 8.3);
+  await h.frame(8.29);
+  assert.match(h.sourceText(), /room,$/);
+  await h.frame(8.31);
+  assert.match(h.sourceText(), /^then /);
+});
+
+test('SRV3 时间优先使用词级偏移，旧式 XML 缺少时长时不会停留两千秒', async () => {
+  for (const timed of [true, false]) {
+    const h = createHarness({engine: 'deepseek'});
+    const seq = ['Hi.', ' Great!'];
+    const event = {textContent: seq.join(''), getAttribute: key => (timed ? {t:'2000', d:'6500'} : {start:'2'})[key] ?? null,
+      querySelectorAll: () => seq.map((textContent, i) => ({textContent, getAttribute: () => String(i * 1500)}))};
+    h.context.DOMParser = class {
+      parseFromString() { return {querySelectorAll: q => q === (timed ? 'p' : 'text') ? [event] : []}; }
+    };
+    await h.capture('A', '<transcript></transcript>', 'en', {fmt: timed ? 'srv3' : 'srv1'});
+    const cues = savedCues(h);
+    assert.equal(cues[0].start, 2);
+    assert.equal(cues[1].end, timed ? 8.5 : 4);
+    if (timed) assert.equal(cues[1].start, 3.5);
+  }
+});

@@ -34,7 +34,7 @@
     <h1>YouTube 双语字幕</h1>
     <p class="intro">将视频字幕翻译成你选的语言，让译文和原文按时间轴同步显示。</p>
     <a class="install" href="https://raw.githubusercontent.com/wzy102720/youtube-ai-subtitle/main/youtube-bilingual-subs.user.js">安装或更新油猴脚本</a>
-    <p class="note">当前版本 0.12.6 · 需要先安装 <a href="https://www.tampermonkey.net/">Tampermonkey</a> 浏览器扩展</p>
+    <p class="note">当前版本 0.12.7 · 需要先安装 <a href="https://www.tampermonkey.net/">Tampermonkey</a> 浏览器扩展</p>
 
     <div class="features">
       <div class="feature"><strong>多语言双语字幕</strong><span>译文在上、原文在下，支持目标语言选择和可选的简繁互译。</span></div>
@@ -67,6 +67,7 @@
       <h2>等待与重试</h2>
       <p>移动鼠标或轻触有双语字幕的播放器，点右上角的 <strong>Aa</strong> 打开字幕样式。也可按 Alt + Shift + S（Mac 为 Option + Shift + S）。默认开启“随播放器缩放”，可在面板查看当前字号或切回固定大小。翻译进度在完成后自动消失，可在面板中关闭。</p>
       <p>目标为中文时，中文轨道默认保留原生字幕。如需转换明确标注的简体与繁体字幕，可在面板打开“简繁互译”。等待字幕或视频没有字幕时不显示提示。</p>
+      <p>新版会校验字幕编号，检查部分明显错配并补译。翻译完成后，暂停在需要修正的字幕上，点 <strong>Aa → 重译本句</strong>。补译和重译可能产生 API 费用。字幕时序取决于 YouTube 原始轨道。</p>
       <p>尚未捕获字幕时保留原生字幕。等待超过 30 秒后再开启 CC，脚本仍会自动处理。翻译失败时优先使用“继续翻译未完成字幕”，保留成功译文；“清除当前视频缓存”会连同进度一起删除并从头翻译。</p>
       <p>手机切后台时暂停请求，回前台继续；恢复事件漏发时也会检查可见状态并唤醒任务。页面被回收重载后，开启 CC 匹配原字幕以恢复进度。移动端后台恢复仍需安卓 Edge 实机验证，不保证持续后台运行。</p>
       <p>字幕原文会发送到选定的翻译服务；API Key、缓存和未完成进度保存在本机油猴存储中。费用以服务商的当前价格为准。</p>

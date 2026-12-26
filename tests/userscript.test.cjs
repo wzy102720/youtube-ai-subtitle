@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createHarness, transcript, answerDeepSeek, flush} = require('./helpers/userscript-harness.cjs');
+const {createHarness, transcript, answerDeepSeek, bindReply, flush} = require('./helpers/userscript-harness.cjs');
 
 test('切换视频会取消旧请求，旧响应不能覆盖新视频或写入缓存', async () => {
   const h = createHarness({engine: 'deepseek', respond: () => {}});
@@ -356,6 +356,7 @@ test('document-start 阶段捕获的字幕在 DOM 就绪后仍可读取', async 
 });
 
 function answerGPT(request, text, status = 'completed') {
+  text = bindReply(request, text);
   request.onload({status: 200, responseText: JSON.stringify({status, output: [
     {type: 'message', role: 'assistant', content: [{type: 'output_text', text}]},
   ]})});
@@ -382,7 +383,7 @@ test('首次选择 GPT 可取消或保存独立密钥，切换后读取对应缓
   assert.equal(data.model, 'gpt-6.3-astra');
   assert.equal(data.store, false);
   assert.match(data.instructions, /Simplified Chinese/);
-  assert.match(data.input, /\[1\] Hello there\./);
+  assert.match(data.input, /^\[\d{8}\] Hello there\./);
   assert.equal(gpt.targetText(), '你好。');
   assert.equal(gpt.caches().length, 2);
   const cached = createHarness({storage: [...gpt.storage]});
@@ -419,7 +420,7 @@ test('GPT 截断的响应不能写入缓存，重试成功后只补译漏行', a
   assert.equal(h.caches().length, 0);
   await h.clock.advance(1500);
   assert.equal(h.requests.length, 3);
-  assert.match(JSON.parse(h.requests[2].data).input, /\[1\] Second sentence\.$/);
+  assert.match(JSON.parse(h.requests[2].data).input, /\[\d{8}\] Second sentence\.$/);
   assert.equal(h.caches().length, 1);
   assert.equal(h.targetText(), '第一句。');
 });
@@ -440,8 +441,9 @@ test('GPT 重试时保留邻句消歧上下文，并按编号将乱序译文放�
   assert.equal(h.requests.length, 2);
   const retry = JSON.parse(h.requests[1].data);
   const [reference, passages] = retry.input.split('\n\nPassages to translate:\n');
-  assert.deepEqual(JSON.parse(reference.split('\n')[1]), [{number: 1, before: source[0], after: source[2]}]);
-  assert.equal(passages, '[1] ' + source[1]);
+  const number = Number(passages.match(/^\[(\d{8})\] /)[1]);
+  assert.deepEqual(JSON.parse(reference.split('\n')[1]), [{number, before: source[0], after: source[2]}]);
+  assert.equal(passages, '[' + number + '] ' + source[1]);
   for (const [i, word] of ['河水', '河岸', '银行'].entries()) {
     await h.frame(i * 6 + 0.5);
     assert.equal(h.sourceText(), source[i]);
@@ -775,4 +777,219 @@ test('无 ResizeObserver 时可响应窗口变化，纵向视频按实际比例�
   sizing.resize(250, 150);
   await tiny.capture();
   assert.deepEqual(sizing.sizes(), ['12px', '10px']);
+});
+
+const gptOptions = {engine: 'openai', storage: [['openai_api_key', 'mock-openai']]};
+const gptIds = request => Array.from(JSON.parse(request.data).input.matchAll(/^\[(\d+)\] /gm), m => m[1]);
+const longSource = 'An automated tool can finish this work faster and at a lower cost than a person working alone.';
+const wrongAmount = '本季度收入达到了 40 万美元。';
+
+test('GPT 拒绝其他批次中数量正确但原句编号不匹配的译文，重试时更换编号', async () => {
+  let first;
+  const h = createHarness({...gptOptions, respond(request, n) {
+    const reply = gptIds(request).map((id, i) => '[' + id + '] 译文' + (n === 0 ? i + 1 : i + 13)).join('\n');
+    if (!n) first = reply;
+    answerGPT(request, n === 1 ? first : reply);
+  }});
+  await h.capture('A', transcript(Array.from({length: 24}, (_, i) => 'Sentence ' + (i + 1) + '.')));
+  await h.clock.advance(200);
+  await h.frame(73);
+  assert.equal(h.targetText(), '');
+  assert.equal(h.caches().length, 0);
+  await h.clock.advance(500);
+  assert.equal(h.requests.length, 3);
+  assert.equal(new Set(h.requests.flatMap(gptIds)).size, 36);
+  assert.equal(h.targetText(), '译文13');
+  assert.equal(h.caches().length, 1);
+});
+
+test('编号正确但无端出现金额时，拒收整批且不提前显示相邻错译', async () => {
+  const h = createHarness({...gptOptions, respond(request, n) {
+    answerGPT(request, n === 0 ? '[1] ' + wrongAmount + '\n[2] 我们做媒体。' : '[2] 试试吧。\n[1] 自动化工具能更快完成这项工作，成本也比一个人做更低。');
+  }});
+  await h.capture('A', transcript([longSource, 'Try it.']));
+  assert.equal(h.targetText(), '');
+  await h.frame(7);
+  assert.equal(h.targetText(), '');
+  assert.equal(h.caches().length, 0);
+  await h.clock.advance(500);
+  assert.equal(h.targetText(), '试试吧。');
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.caches().length, 1);
+});
+
+test('英文数字词和中文金额换算不会被误判', async () => {
+  const h = createHarness({...gptOptions, respond: r => answerGPT(r, '[1] 本季度收入达到了 40 万美元。')});
+  await h.capture('A', transcript(['Quarterly revenues reached four hundred thousand dollars.']));
+  assert.equal(h.caches().length, 1);
+  assert.equal(h.requests.length, 1);
+});
+
+test('连续异常短译文有限重试，失败时只保留原文', async () => {
+  const h = createHarness({...gptOptions, respond: r => answerGPT(r, '[1] 公司。\n[2] 媒体。')});
+  await h.capture('A', transcript([longSource, 'The speaker tells us why this tool is important today and how it can make our work easier.']));
+  await h.clock.advance(4500);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.caches().length, 0);
+  assert.equal(h.sourceText(), longSource);
+  assert.equal(h.targetText(), '');
+});
+
+for (const complete of [true, false]) {
+  test('错配的旧' + (complete ? '完整缓存' : '未完成进度') + '仅补译异常批次和原本缺失的行，再次打开不请求', async () => {
+    const source = Array.from({length: 36}, (_, n) => n === 16 ? longSource : 'Sentence ' + (n + 1) + '.');
+    const body = transcript(source);
+    const h = createHarness({...gptOptions, respond: (r, n) => answerGPT(r, gptIds(r).map((id, i) =>
+      '[' + id + '] 已验证译文' + (n * 12 + i)).join('\n'))});
+    await h.capture('A', body);
+    await h.clock.advance(600);
+    const [key, value] = h.caches()[0];
+    const data = JSON.parse(value);
+    for (let i = 12; i < 24; i++) data.cues[i].tgt = i === 16 ? wrongAmount : '无关内容';
+    data.complete = complete;
+    if (!complete) data.cues[35].tgt = '';
+    h.storage.delete(key);
+    h.storage.set(complete ? key : key.replace('yt-trans-', 'yt-progress-'), JSON.stringify(data));
+    const restored = createHarness({storage: h.storage, respond: r => answerGPT(r, gptIds(r).map(id =>
+      '[' + id + '] 修正后的译文与原文逐句对应。').join('\n'))});
+    await restored.capture('A', body);
+    await restored.clock.advance(600);
+    assert.deepEqual(restored.requests.map(r => gptIds(r).length), complete ? [12] : [12, 1]);
+    await restored.frame(96);
+    assert.equal(restored.sourceText(), longSource);
+    assert.match(restored.targetText(), /修正/);
+    await restored.frame(145);
+    assert.equal(restored.targetText(), '已验证译文24');
+    const reload = createHarness({storage: restored.storage});
+    await reload.capture('A', body);
+    assert.equal(reload.requests.length, 0);
+    await reload.frame(96);
+    assert.match(reload.targetText(), /修正/);
+  });
+}
+
+test('重译本句只请求当前原文，返回前跳转不会让译文串到下一句', async () => {
+  const h = createHarness({...gptOptions, respond(r, n) {
+    if (n === 0) answerGPT(r, '[1] 第一句。\n[2] 第二句。');
+  }});
+  const body = transcript(['The first line.', 'The second line.']);
+  await h.capture('A', body);
+  h.ids.get('ytdsk-toggle').dispatch('click');
+  const button = h.ids.get('ytdsk-retry-line');
+  button.dispatch('click', {isTrusted: false});
+  await flush();
+  assert.equal(h.requests.length, 1);
+  button.dispatch('click');
+  await flush();
+  assert.equal(h.requests.length, 2);
+  assert.equal(gptIds(h.requests[1]).length, 1);
+  assert.match(JSON.parse(h.requests[1].data).input, /The first line\.$/);
+  await h.frame(7);
+  answerGPT(h.requests[1], '[1] 修订第一句。');
+  await flush();
+  assert.equal(h.targetText(), '第二句。');
+  await h.frame(1);
+  assert.equal(h.targetText(), '修订第一句。');
+  const reload = createHarness({storage: h.storage});
+  await reload.capture('A', body);
+  assert.equal(reload.targetText(), h.targetText());
+  assert.equal(reload.requests.length, 0);
+});
+
+test('快进、回放、广告插播和静音后恢复，严格跟随视频时间', async () => {
+  const h = createHarness({...gptOptions, respond: r => answerGPT(r, '[1] 开场。\n[2] 正文。\n[3] 结束。')});
+  await h.capture('A', transcript(['Intro.', 'Main.', 'End.'], {starts: [0, 2200, 18000], durations: [2000, 2000, 2000]}));
+  assert.equal(h.ids.get('ytdsk-overlay').getAttribute('translate'), 'no');
+  await h.frame(2.1);
+  assert.equal(h.sourceText(), 'Intro.');
+  await h.frame(2.2);
+  assert.equal(h.targetText(), '正文。');
+  await h.frame(4.6);
+  assert.equal(h.targetText(), '');
+  h.video.seeking = true;
+  await h.frame(18);
+  assert.equal(h.targetText(), '');
+  h.video.seeking = false;
+  await h.frame(18.2);
+  assert.equal(h.targetText(), '结束。');
+  h.player.classList.add('ad-showing');
+  await h.frame(1);
+  assert.equal(h.nativeHidden(), false);
+  assert.equal(h.targetText(), '');
+  h.player.classList.remove('ad-showing');
+  await h.frame(1.2);
+  assert.equal(h.targetText(), '开场。');
+  await h.frame(20);
+  assert.equal(h.targetText(), '');
+  assert.equal(h.requests.length, 1);
+});
+
+test('不同视频和不同轨道的相同原句也有独立编号，拒收其他视频的有效回复', async () => {
+  const ids = [];
+  const h = createHarness({...gptOptions, respond(r, attempt) {
+    const id = gptIds(r)[0];
+    ids.push(id);
+    if (attempt === 1) answerGPT(r, '[' + ids[0] + '] 上一条视频的含义。');
+    else answerGPT(r, '[' + id + '] 文本' + attempt);
+  }});
+  const body = transcript(['Let’s check this.']);
+  await h.capture('A', body);
+  await h.navigate('B');
+  await h.capture('B', body);
+  assert.equal(h.targetText(), '');
+  await h.clock.advance(500);
+  assert.equal(h.targetText(), '文本2');
+  await h.capture('B', body, 'en', {kind: 'asr'});
+  assert.equal(h.targetText(), '文本3');
+  assert.equal(new Set(ids).size, 4);
+  assert.equal(h.caches().length, 3);
+});
+
+test('主视频优先于较大的预览，快进和不同播放速度下中英文始终来自同一时间段', async () => {
+  const h = createHarness({...gptOptions, respond(r, n) {
+    const lines = gptIds(r).map((id, i) => '[' + id + '] 对应字幕' + (12 * n + i));
+    answerGPT(r, lines.reverse().join('\n'));
+  }});
+  const closest = h.video.closest.bind(h.video);
+  h.video.closest = selector => selector === '#movie_player' ? h.player : closest(selector);
+  const preview = {currentTime: 0, offsetHeight: 2160, offsetWidth: 3840, closest: () => null};
+  h.context.document.querySelectorAll = selector => selector === 'video' ? [preview, h.video] : [];
+  const count = 48;
+  const body = transcript(Array.from({length: count}, (_, i) => 'Sentence ' + i + '.'));
+  await h.capture('A', body);
+  await h.clock.advance(900);
+  for (const rate of [0.5, 1, 1.5, 2]) {
+    h.video.playbackRate = rate;
+    for (let i = 0; i < count; i++) {
+      const position = (i * 31) % count;
+      await h.frame(position * 6 + rate);
+      assert.equal(h.sourceText(), 'Sentence ' + position + '.');
+      assert.equal(h.targetText(), '对应字幕' + position);
+    }
+  }
+  assert.equal(h.requests.length, 4);
+});
+
+test('重译失败时保留原先的可用译文，旧视频的重译不会覆盖新视频', async () => {
+  const h = createHarness({...gptOptions, respond(r, n) {
+    if (n === 0) answerGPT(r, '[1] 原有译文。');
+    if (n === 1) r.onload({status: 401, responseText: '{}'});
+    if (n === 3) answerGPT(r, '[1] 新视频。');
+  }});
+  const retry = async () => {
+    h.ids.get('ytdsk-toggle').dispatch('click');
+    h.ids.get('ytdsk-retry-line').dispatch('click');
+    await flush();
+  };
+  await h.capture();
+  await retry();
+  assert.equal(h.targetText(), '原有译文。');
+  assert.equal(JSON.parse(h.caches()[0][1]).cues[0].tgt, '原有译文。');
+  await retry();
+  await h.navigate('B');
+  await h.capture('B', transcript(['Next video.']));
+  answerGPT(h.requests[2], '[1] 上一条视频的重译。');
+  await flush();
+  assert.equal(h.targetText(), '新视频。');
+  assert.equal(JSON.parse(h.caches()[0][1]).cues[0].tgt, '原有译文。');
 });

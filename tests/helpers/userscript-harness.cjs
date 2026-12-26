@@ -44,7 +44,16 @@ class Clock {
   }
 }
 
+// 允许用 [1]、[2] 编写测试数据，但模拟模型必须原样返回请求中的真实编号。
+function bindReply(request, reply) {
+  const payload = JSON.parse(request.data);
+  const input = payload.input ?? payload.messages.at(-1).content;
+  const ids = Array.from(input.matchAll(/^\[(\d+)\] /gm), m => m[1]);
+  return reply.replace(/^\[(\d+)\]/gm, (tag, n) => ids[n - 1] ? '[' + ids[n - 1] + ']' : tag);
+}
+
 function answerDeepSeek(request, content, finishReason = 'stop') {
+  content = bindReply(request, content);
   request.onload({status: 200, responseText: JSON.stringify({
     choices: [{message: {content}, finish_reason: finishReason}],
   })});
@@ -52,7 +61,8 @@ function answerDeepSeek(request, content, finishReason = 'stop') {
 
 function deepSeekInput(request) {
   return JSON.parse(request.data).messages.at(-1).content.split('\n')
-    .filter(line => /^\[\d+\] /.test(line)).join('\n');
+    .filter(line => /^\[\d+\] /.test(line))
+    .map((line, i) => line.replace(/^\[\d+\]/, '[' + (i + 1) + ']')).join('\n');
 }
 
 function transcript(texts = ['Hello there.'], options = {}) {
@@ -255,4 +265,4 @@ function createHarness(options = {}) {
   };
 }
 
-module.exports = {createHarness, transcript, answerDeepSeek, deepSeekInput, flush};
+module.exports = {bindReply, createHarness, transcript, answerDeepSeek, deepSeekInput, flush};
